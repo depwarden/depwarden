@@ -1,0 +1,43 @@
+[package]
+name = "depwarden"
+version = "0.1.0"
+edition = "2021"
+description = "A safer caching proxy for package registries (npm, PyPI) with supply chain defense"
+
+[dependencies]
+# Web framework (axum is the foundation Loco.rs is built on)
+axum = "0.7"
+tokio = { version = "1", features = ["full"] }
+tower = "0.4"
+tower-http = { version = "0.5", features = ["cors", "trace"] }
+
+# HTTP client
+reqwest = { version = "0.12", features = ["stream"] }
+http = "1"
+bytes = "1"
+
+# Serialization
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Caching
+chrono = "0.4"
+hex = "0.4"
+lru = "0.12"
+sha2 = "0.10"
+
+# Security / scanning
+regex = "1"
+
+# Logging
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Config
+dotenvy = "0.15"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = "symbols"
