@@ -1,0 +1,26 @@
+.claude/settings.json
+  s_59cece9dd13c4d::t_28ff69890f63e9 9-16,18-21
+  s_59cece9dd13c4d::t_570671e69d3ebe 17
+CLAUDE.md
+  s_59cece9dd13c4d::t_570671e69d3ebe 29,36,40,106-108
+  s_59cece9dd13c4d::t_beb986d191ed69 105
+  s_59cece9dd13c4d::t_3a40d5e2c0e43f 104
+.claude/hooks/no-verify.jq
+  s_59cece9dd13c4d::t_2ce6f995d6be7e 1-10
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.14",
+  "base_commit_sha": "eae18e8301326fe66695b7e38e1cbef63066eeeb",
+  "prompts": {},
+  "sessions": {
+    "s_59cece9dd13c4d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "23b013fc-8846-46f7-8ca8-7a146aeae6e1",
+        "model": "claude-opus-4-8"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    }
+  }
+}
