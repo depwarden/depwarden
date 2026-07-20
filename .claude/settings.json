@@ -6,5 +6,18 @@
     "claude-md-management@claude-plugins-official": true,
     "claude-code-setup@claude-plugins-official": true,
     "aikido@claude-plugins-official": true
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "jq -e -f \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/no-verify.jq\" >/dev/null 2>&1 && printf '%s' '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Blocked: this git command bypasses the prek hooks (git --no-verify, or git commit -n). Re-run it without --no-verify / -n so fmt, clippy, tests, coverage, and the secret scan run.\"}}' || true"
+          }
+        ]
+      }
+    ]
   }
 }

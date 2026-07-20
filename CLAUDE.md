@@ -26,18 +26,18 @@ The `justfile` wraps everything; `.cargo/config.toml` aliases `cargo loco` → `
 - `just lint` — `cargo clippy --all-targets --all-features` (lint levels are set in-source, see below)
 - `just fmt-check` / `just fmt` — check / apply formatting
 - `just check` — `fmt-check` + `lint` + `test` (run before considering work done)
-- `just coverage` — line-coverage summary; **`just coverage-check` enforces 100% and gates CI-equivalent quality** (only `src/bin/main.rs` is excluded)
+- `just coverage` — coverage report with missing lines shown; **enforces 100% (fails below) and gates CI-equivalent quality** (only `src/bin/main.rs` is excluded)
 - `just migrate` / `just db-reset` — run / reset migrations (`auto_migrate: true` also runs them on boot)
 - Quarantine management (Loco tasks): `just pending`, `just approve PKG VER BY`, `just approve-note PKG VER BY NOTE`, `just revoke PKG VER`, `just revoke-all PKG`
 
 Tasks can also be invoked directly: `cargo loco task approve package:requests version:2.32.0 by:alice [note:"..."]`.
 
 CI (`.github/workflows/CI.yml`) has three jobs: `lint` runs `prek` (which in turn runs `fmt --check`,
-`clippy`, and other repo hooks), `test` runs `just test`, and `coverage` runs `just coverage-check`.
+`clippy`, and other repo hooks), `test` runs `just test`, and `coverage` runs `just coverage`.
 
 ## Coverage gate is a hard constraint
 
-This project maintains **100% line coverage** (`just coverage-check`). This is why every module has
+This project maintains **100% line coverage** (`just coverage`). This is why every module has
 an exhaustive `#[cfg(test)]` block that deliberately exercises error branches (`?` propagation,
 `map_err` closures, `None` arms). **Any new code path must come with a test that covers it**, including
 its failure modes. Common techniques used here to hit error paths:
@@ -101,6 +101,11 @@ overridable via env vars (Loco's `LOCO_` convention).
 
 ## Conventions
 
+- **Never bypass the git hooks.** Do not pass `--no-verify` or `-n` to `git commit` / `git push` —
+  it skips the prek hooks (fmt, clippy, tests, coverage, secret scan) that gate every commit. A
+  `PreToolUse` hook (`.claude/settings.json` + `.claude/hooks/no-verify.jq`) blocks any `git` command
+  using `--no-verify` or `git commit -n`; non-git commands, legit long flags (`--amend`/`--no-edit`),
+  and flag-like text inside a commit message are all ignored.
 - **Lints are set in-source**, not via CLI flags: `src/lib.rs` has `#![deny(clippy::all/pedantic/nursery)]`
   with a few targeted `#![allow(...)]` (documented inline, mostly for axum's `#[debug_handler]` macro
   expansion). `Cargo.toml` sets `unsafe_code = "forbid"` workspace-wide. `clippy.toml` tunes thresholds.
