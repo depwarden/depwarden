@@ -1,9 +1,9 @@
 [package]
-name = "supply_chain_proxy"
+name = "depwarden"
 version = "0.1.0"
 edition = "2021"
 publish = false
-default-run = "supply_chain_proxy-cli"
+default-run = "depwarden-cli"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -18,7 +18,7 @@ loco-rs = { version = "0.16" }
 unsafe_code = "forbid"
 
 [[bin]]
-name = "supply_chain_proxy-cli"
+name = "depwarden-cli"
 path = "src/bin/main.rs"
 required-features = []
 

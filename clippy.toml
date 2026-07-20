@@ -1,4 +1,4 @@
-# Clippy configuration for supply_chain_proxy.
+# Clippy configuration for depwarden.
 #
 # The deny/allow directives live in src/lib.rs (and src/bin/main.rs) via
 # #![deny] / #![allow] attributes so they apply at compile time without

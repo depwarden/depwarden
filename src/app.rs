@@ -159,7 +159,7 @@ mod tests {
     /// `app_name` returns the crate name.
     #[test]
     fn app_name_is_crate_name() {
-        assert_eq!(App::app_name(), "supply_chain_proxy");
+        assert_eq!(App::app_name(), "depwarden");
     }
 
     /// `app_version` embeds the package version regardless of the build-time

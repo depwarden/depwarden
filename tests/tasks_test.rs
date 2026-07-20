@@ -6,14 +6,14 @@
 
 pub mod helpers;
 
-use loco_rs::task;
-use loco_rs::task::Task as _;
-use serial_test::serial;
-use supply_chain_proxy::tasks::{
+use depwarden::tasks::{
     approve::{already_approved, Approve},
     list_pending::{pending_versions, ListPending},
     revoke::{delete_approval, Revoke},
 };
+use loco_rs::task;
+use loco_rs::task::Task as _;
+use serial_test::serial;
 
 // ---------------------------------------------------------------------------
 // approve
@@ -60,8 +60,8 @@ async fn integration_approve_is_idempotent() {
         .await
         .expect("second approve failed");
 
+    use depwarden::models::_entities::package_approvals;
     use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
-    use supply_chain_proxy::models::_entities::package_approvals;
 
     let count = package_approvals::Entity::find()
         .filter(package_approvals::Column::Package.eq("idem-pkg"))
@@ -82,7 +82,7 @@ async fn integration_approve_is_idempotent() {
 async fn integration_revoke_removes_approval() {
     let ctx = helpers::app_context().await;
 
-    supply_chain_proxy::models::package_approvals::insert(
+    depwarden::models::package_approvals::insert(
         &ctx.db,
         "revoke-pkg",
         Some("2.0.0"),
@@ -148,14 +148,9 @@ async fn integration_list_pending_pending_versions_helper() {
 
     // Insert a version uploaded 1 hour ago — with delay=7 it is still pending.
     let uploaded_at = (chrono::Utc::now() - chrono::Duration::hours(1)).naive_utc();
-    supply_chain_proxy::models::package_versions::insert(
-        &ctx.db,
-        "pending-pkg",
-        "3.0.0",
-        uploaded_at,
-    )
-    .await
-    .expect("seed failed");
+    depwarden::models::package_versions::insert(&ctx.db, "pending-pkg", "3.0.0", uploaded_at)
+        .await
+        .expect("seed failed");
 
     let rows = pending_versions(&ctx.db, 7).await.expect("query failed");
 
@@ -171,15 +166,9 @@ async fn integration_list_pending_pending_versions_helper() {
 async fn integration_list_pending_delete_approvals_helper() {
     let ctx = helpers::app_context().await;
 
-    supply_chain_proxy::models::package_approvals::insert(
-        &ctx.db,
-        "del-pkg",
-        Some("1.0.0"),
-        "tester",
-        None,
-    )
-    .await
-    .expect("seed failed");
+    depwarden::models::package_approvals::insert(&ctx.db, "del-pkg", Some("1.0.0"), "tester", None)
+        .await
+        .expect("seed failed");
 
     let deleted = delete_approval(&ctx.db, "del-pkg", Some("1.0.0"))
         .await
@@ -200,15 +189,9 @@ async fn integration_approve_skips_when_blanket_approval_exists() {
     let ctx = helpers::app_context().await;
 
     // Seed a blanket approval (version = NULL).
-    supply_chain_proxy::models::package_approvals::insert(
-        &ctx.db,
-        "blanket-pkg",
-        None,
-        "tester",
-        None,
-    )
-    .await
-    .expect("seed failed");
+    depwarden::models::package_approvals::insert(&ctx.db, "blanket-pkg", None, "tester", None)
+        .await
+        .expect("seed failed");
 
     let vars = task::Vars::from_cli_args(vec![
         ("package".to_string(), "blanket-pkg".to_string()),
@@ -218,8 +201,8 @@ async fn integration_approve_skips_when_blanket_approval_exists() {
 
     Approve.run(&ctx, &vars).await.expect("approve task failed");
 
+    use depwarden::models::_entities::package_approvals;
     use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
-    use supply_chain_proxy::models::_entities::package_approvals;
 
     let count = package_approvals::Entity::find()
         .filter(package_approvals::Column::Package.eq("blanket-pkg"))
@@ -245,7 +228,7 @@ async fn integration_list_pending_days_remaining_is_positive_for_quarantined_ver
     let ctx = helpers::app_context().await;
 
     let uploaded_at = (chrono::Utc::now() - chrono::Duration::hours(2)).naive_utc();
-    supply_chain_proxy::models::package_versions::insert(&ctx.db, "days-pkg", "1.0.0", uploaded_at)
+    depwarden::models::package_versions::insert(&ctx.db, "days-pkg", "1.0.0", uploaded_at)
         .await
         .expect("seed failed");
 
@@ -277,7 +260,7 @@ async fn integration_list_pending_days_remaining_not_negative_for_in_window_vers
 
     // Uploaded 10 days ago — outside a 7-day window, so it won't be in the list.
     let uploaded_at = (chrono::Utc::now() - chrono::Duration::days(10)).naive_utc();
-    supply_chain_proxy::models::package_versions::insert(&ctx.db, "old-pkg", "0.1.0", uploaded_at)
+    depwarden::models::package_versions::insert(&ctx.db, "old-pkg", "0.1.0", uploaded_at)
         .await
         .expect("seed failed");
 

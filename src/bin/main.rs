@@ -1,6 +1,6 @@
+use depwarden::app::App;
 use loco_rs::cli;
 use migration::Migrator;
-use supply_chain_proxy::app::App;
 
 #[tokio::main]
 async fn main() {

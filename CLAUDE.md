@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-A transparent **PyPI proxy** (crate `supply_chain_proxy`; repo dir `depwarden`) that mitigates
+A transparent **PyPI proxy** (crate `depwarden`; repo dir `depwarden`) that mitigates
 supply-chain attacks by hiding new package versions until they clear a configurable **delay
 window** (or are manually approved). Clients point `pip`/`uv` at the proxy with no other changes;
 quarantined versions are simply invisible (stripped from the index, 404 if none remain). Built on

@@ -1,4 +1,4 @@
-//! Test helper utilities for supply_chain_proxy integration tests.
+//! Test helper utilities for depwarden integration tests.
 //!
 //! # How to write a new integration test
 //!
@@ -26,7 +26,7 @@
 //! 4. For HTTP-level tests, use `loco_rs::testing::prelude::request`:
 //!    ```rust,ignore
 //!    use loco_rs::testing::prelude::*;
-//!    use supply_chain_proxy::app::App;
+//!    use depwarden::app::App;
 //!
 //!    #[tokio::test]
 //!    #[serial]
@@ -51,8 +51,8 @@
 //!   upstream URL.  Override these in individual tests by mutating the config
 //!   after calling `boot()` if necessary.
 
+use depwarden::app::App;
 use loco_rs::{app::AppContext, boot::BootResult, testing::prelude::boot_test};
-use supply_chain_proxy::app::App;
 
 /// Boot the application in test mode and return the full [`BootResult`].
 ///

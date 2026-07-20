@@ -103,7 +103,7 @@ revoke-all PACKAGE:
 
 # Build the Docker image
 docker-build:
-    docker build -t supply_chain_proxy .
+    docker build -t depwarden .
 
 # Start via docker compose
 docker-up:

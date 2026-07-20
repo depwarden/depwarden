@@ -62,7 +62,7 @@ impl SimpleIndex {
     /// Extract the version string from a wheel or sdist filename.
     ///
     /// ```
-    /// use supply_chain_proxy::pypi::SimpleIndex;
+    /// use depwarden::pypi::SimpleIndex;
     /// assert_eq!(SimpleIndex::version_from_filename("requests-2.32.0.tar.gz"), Some("2.32.0".to_string()));
     /// assert_eq!(SimpleIndex::version_from_filename("requests-2.32.0-py3-none-any.whl"), Some("2.32.0".to_string()));
     /// ```

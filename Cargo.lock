@@ -974,6 +974,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "depwarden"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "axum-test",
+ "chrono",
+ "include_dir",
+ "insta",
+ "loco-rs",
+ "migration",
+ "mockito",
+ "regex",
+ "reqwest",
+ "rstest",
+ "scraper",
+ "sea-orm",
+ "serde",
+ "serde_json",
+ "serial_test",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "validator",
+]
+
+[[package]]
 name = "der"
 version = "0.7.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4426,35 +4455,6 @@ name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
-
-[[package]]
-name = "supply_chain_proxy"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "axum",
- "axum-test",
- "chrono",
- "include_dir",
- "insta",
- "loco-rs",
- "migration",
- "mockito",
- "regex",
- "reqwest",
- "rstest",
- "scraper",
- "sea-orm",
- "serde",
- "serde_json",
- "serial_test",
- "thiserror 1.0.69",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "uuid",
- "validator",
-]
 
 [[package]]
 name = "syn"

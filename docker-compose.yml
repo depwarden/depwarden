@@ -8,7 +8,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: supply_chain_proxy:latest
+    image: depwarden:latest
     ports:
       - "5150:5150"
     volumes:
@@ -23,7 +23,7 @@ services:
       # can never boot production with a forgeable, publicly-known default key.
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET to a strong random value before deploying}
       # SQLite path inside the named volume.
-      DATABASE_URL: sqlite:///app/data/supply_chain_proxy_production.sqlite?mode=rwc
+      DATABASE_URL: sqlite:///app/data/depwarden_production.sqlite?mode=rwc
       RUST_LOG: info
     healthcheck:
       # Loco exposes GET /_ping (returns "pong") as a built-in liveness probe.
