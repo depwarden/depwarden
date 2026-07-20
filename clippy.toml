@@ -1,0 +1,16 @@
+# Clippy configuration for supply_chain_proxy.
+#
+# The deny/allow directives live in src/lib.rs (and src/bin/main.rs) via
+# #![deny] / #![allow] attributes so they apply at compile time without
+# needing to pass extra flags to `cargo clippy`.  This file is for
+# lint-specific *configuration* (thresholds, lists, etc.).
+
+# Cognitive complexity threshold — default is 25, tighten slightly.
+cognitive-complexity-threshold = 20
+
+# Minimum number of args before suggesting a builder pattern.
+# Framework callbacks commonly have many parameters; keep this generous.
+too-many-arguments-threshold = 8
+
+# Allow slightly longer function bodies (Loco hook impls can be verbose).
+too-many-lines-threshold = 120

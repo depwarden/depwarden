@@ -1,0 +1,38 @@
+# Usage:
+#   docker compose up          # start the proxy
+#   docker compose up --build  # rebuild and start
+
+services:
+  proxy:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: supply_chain_proxy:latest
+    ports:
+      - "5150:5150"
+    volumes:
+      # Mount config so production.yaml is available without baking it in.
+      - ./config:/app/config:ro
+      # Persist the SQLite database across container restarts.
+      - proxy_data:/app/data
+    environment:
+      LOCO_ENV: production
+      # Required: JWT signing key. `docker compose up` aborts with this message
+      # if JWT_SECRET is unset in the host env (or a sibling .env file), so we
+      # can never boot production with a forgeable, publicly-known default key.
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET to a strong random value before deploying}
+      # SQLite path inside the named volume.
+      DATABASE_URL: sqlite:///app/data/supply_chain_proxy_production.sqlite?mode=rwc
+      RUST_LOG: info
+    healthcheck:
+      # Loco exposes GET /_ping (returns "pong") as a built-in liveness probe.
+      # wget is available in the alpine runtime image.
+      test: ["CMD", "wget", "-qO-", "http://localhost:5150/_ping"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+volumes:
+  proxy_data:

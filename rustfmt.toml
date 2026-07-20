@@ -1,0 +1,3 @@
+# Formatting is standardized on the stable toolchain — no nightly-only options.
+edition = "2021"
+max_width = 100
