@@ -1,0 +1,21 @@
+.claude/settings.json
+  s_59cece9dd13c4d::t_28ff69890f63e9 9-21
+CLAUDE.md
+  s_59cece9dd13c4d::t_beb986d191ed69 104-106
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.14",
+  "base_commit_sha": "82e88ea85619b6fdee196d904966b4f817f3baec",
+  "prompts": {},
+  "sessions": {
+    "s_59cece9dd13c4d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "23b013fc-8846-46f7-8ca8-7a146aeae6e1",
+        "model": "claude-opus-4-8"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    }
+  }
+}
