@@ -15,9 +15,18 @@ use loco_rs::{
     Error, Result,
 };
 use migration::Migrator;
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 pub struct App;
+
+/// Upper bound on an entire upstream `PyPI` request (connect + send + receive)
+/// before `reqwest` aborts it. Keeps a hung/slow upstream from tying up
+/// `/simple/` requests indefinitely.
+const UPSTREAM_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Upper bound on establishing the TCP/TLS connection to upstream, distinct
+/// from (and shorter than) the overall request timeout above.
+const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Operator-facing banner shown when a production deployment has no usable
 /// signing secret. Printed via `Display` from `main`, so the failure reads as
@@ -94,10 +103,16 @@ impl Hooks for App {
         let settings = Settings::from_json(ctx.config.settings.as_ref())
             .map_err(|e| Error::Message(format!("invalid proxy settings: {e}")))?;
         ctx.shared_store.insert(settings.proxy);
-        // `Client::new()` uses the same default builder as before; it is the
-        // idiomatic constructor and only fails — by panicking — if the TLS
-        // backend cannot initialise, an unrecoverable boot-time condition.
-        ctx.shared_store.insert(HttpClient(reqwest::Client::new()));
+        // Explicit timeouts so a hung/slow upstream can't tie up `/simple/`
+        // requests indefinitely. `build()` only fails if the TLS backend
+        // cannot initialise, an unrecoverable boot-time condition, so panicking
+        // here (rather than propagating `Result`) is appropriate.
+        let http_client = reqwest::Client::builder()
+            .timeout(UPSTREAM_REQUEST_TIMEOUT)
+            .connect_timeout(UPSTREAM_CONNECT_TIMEOUT)
+            .build()
+            .expect("failed to build upstream HTTP client");
+        ctx.shared_store.insert(HttpClient(http_client));
         Ok(ctx)
     }
 

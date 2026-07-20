@@ -35,7 +35,7 @@ impl Default for ProxyConfig {
 /// Loco stores the entire `settings:` subtree as a `serde_json::Value` on
 /// `ctx.config.settings`. This struct lets us deserialize just the `proxy`
 /// sub-key.
-#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[derive(Debug, Clone, Deserialize, Serialize, Default, PartialEq, Eq)]
 pub struct Settings {
     #[serde(default)]
     pub proxy: ProxyConfig,
@@ -45,10 +45,10 @@ impl Settings {
     /// Parse `Settings` from the optional `serde_json::Value` stored in
     /// `ctx.config.settings`.  Missing or null values fall back to defaults.
     pub fn from_json(value: Option<&serde_json::Value>) -> Result<Self, serde_json::Error> {
-        value.map_or_else(
-            || Ok(Self::default()),
-            |v| serde_json::from_value(v.clone()),
-        )
+        match value {
+            None | Some(serde_json::Value::Null) => Ok(Self::default()),
+            Some(v) => serde_json::from_value(v.clone()),
+        }
     }
 }
 
@@ -121,6 +121,12 @@ upstream_url: "https://example.com"
     fn settings_from_none_returns_defaults() {
         let s = Settings::from_json(None).expect("should not fail");
         assert_eq!(s.proxy, ProxyConfig::default());
+    }
+
+    #[test]
+    fn settings_from_json_null_returns_defaults() {
+        let s = Settings::from_json(Some(&serde_json::Value::Null)).expect("should not fail");
+        assert_eq!(s, Settings::default());
     }
 
     #[test]

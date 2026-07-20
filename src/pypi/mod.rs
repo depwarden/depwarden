@@ -180,7 +180,16 @@ pub async fn fetch_simple_index(
 
     let body = response.text().await?;
 
-    if content_type.contains("application/vnd.pypi.simple") || content_type.contains("json") {
+    // Route on the JSON media types only. PEP 691 JSON types all carry a
+    // `+json` suffix (`application/vnd.pypi.simple.v1+json`, `…latest+json`,
+    // future `…v2+json`), plus the generic `application/json`. The HTML
+    // variant `application/vnd.pypi.simple.v1+html` is a superstring of
+    // `application/vnd.pypi.simple`, so the old looser check misrouted it to
+    // the JSON parser; matching `+json` keeps `+html`/`text/html` on the HTML
+    // path while staying correct across PEP 691 version aliases.
+    let is_json = content_type.contains("+json") || content_type.contains("application/json");
+
+    if is_json {
         parse_pep691_json(&body)
     } else {
         Ok(parse_html_simple_index(&body))
@@ -632,6 +641,70 @@ mod tests {
             .match_header("accept", "application/vnd.pypi.simple.v1+json")
             .with_status(200)
             .with_header("content-type", "application/vnd.pypi.simple.v1+json")
+            .with_body(body)
+            .create_async()
+            .await;
+
+        let client = Client::new();
+        let index = fetch_simple_index(&client, &server.url(), "requests", true)
+            .await
+            .unwrap();
+
+        mock.assert_async().await;
+        assert_eq!(index.files.len(), 1);
+        assert_eq!(index.files[0].filename, "requests-2.32.0.tar.gz");
+    }
+
+    // Regression test for the content-type routing bug: the PEP 691 HTML
+    // variant `application/vnd.pypi.simple.v1+html` is a superstring of
+    // `application/vnd.pypi.simple`, so a naive `.contains("application/vnd.pypi.simple")`
+    // check would wrongly route it to the JSON parser (which would then fail
+    // to parse the HTML body). It must be routed to the HTML parser.
+    #[tokio::test]
+    async fn fetch_simple_index_vnd_pypi_simple_html_uses_html_parser() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("GET", "/simple/requests/")
+            .match_header("accept", "text/html")
+            .with_status(200)
+            .with_header("content-type", "application/vnd.pypi.simple.v1+html")
+            .with_body(
+                r#"<!DOCTYPE html><html><body>
+<a href="/packages/requests-2.32.0.tar.gz#sha256=abc" data-requires-python=">=3.8">requests-2.32.0.tar.gz</a>
+</body></html>"#,
+            )
+            .create_async()
+            .await;
+
+        let client = Client::new();
+        let index = fetch_simple_index(&client, &server.url(), "requests", false)
+            .await
+            .unwrap();
+
+        mock.assert_async().await;
+        assert_eq!(index.files.len(), 1);
+        assert_eq!(index.files[0].filename, "requests-2.32.0.tar.gz");
+    }
+
+    // A generic `application/json` content-type (not the PEP 691 vendor type)
+    // must also be routed to the JSON parser.
+    #[tokio::test]
+    async fn fetch_simple_index_generic_application_json_uses_json_parser() {
+        let mut server = mockito::Server::new_async().await;
+        let body = r#"{
+  "files": [
+    {
+      "filename": "requests-2.32.0.tar.gz",
+      "url": "https://files.pypi.org/packages/requests-2.32.0.tar.gz",
+      "hashes": {"sha256": "abc"}
+    }
+  ]
+}"#;
+        let mock = server
+            .mock("GET", "/simple/requests/")
+            .match_header("accept", "application/vnd.pypi.simple.v1+json")
+            .with_status(200)
+            .with_header("content-type", "application/json")
             .with_body(body)
             .create_async()
             .await;
