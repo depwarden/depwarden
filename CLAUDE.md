@@ -2,6 +2,11 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+## General Instructions
+
+- Be brief
+- Use TDD
+
 ## What this is
 
 A transparent **PyPI proxy** (crate `depwarden`; repo dir `depwarden`) that mitigates

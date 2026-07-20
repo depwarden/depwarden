@@ -64,7 +64,14 @@ rev = "v0.49.1"
 hooks = [
   {
     id = "markdownlint",
-    args = ["--ignore", "CLAUDE*.md", "--ignore", ".claude/**"]
+    args = [
+      "--ignore",
+      "CLAUDE*.md",
+      "--ignore",
+      ".claude/**",
+      "--ignore",
+      ".agents/**"
+    ]
   }
 ]
 
