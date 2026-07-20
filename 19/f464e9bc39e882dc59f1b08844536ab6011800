@@ -1,0 +1,25 @@
+.github/workflows/CI.yml
+  s_c0fe16c9dc42b4::t_f48d3912e12478 63
+README.md
+  s_c0fe16c9dc42b4::t_d70ad65f5ed7f3 90,117
+justfile
+  s_c0fe16c9dc42b4::t_0b7774f492f032 21,23
+prek.toml
+  s_c0fe16c9dc42b4::t_5bf332d00f3810 119
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.14",
+  "base_commit_sha": "19f464e9bc39e882dc59f1b08844536ab6011800",
+  "prompts": {},
+  "sessions": {
+    "s_c0fe16c9dc42b4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cb7ce344-cbc6-49d4-aa10-d56a2804ec1e",
+        "model": "unknown"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    }
+  }
+}
