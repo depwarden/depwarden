@@ -116,7 +116,7 @@ hooks = [
   {
     id = "cargo-coverage",
     name = "cargo llvm-cov (100%)",
-    entry = "just coverage-check",
+    entry = "just coverage",
     language = "system",
     pass_filenames = false,
     stages = ["pre-push"],

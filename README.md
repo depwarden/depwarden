@@ -87,8 +87,7 @@ just test-filter NAME     # run tests matching a name filter
 just lint                 # cargo clippy --all-targets --all-features
 just fmt                  # cargo fmt
 just check                # fmt-check + lint + test
-just coverage             # line-coverage summary
-just coverage-check       # fail if line coverage < 100%
+just coverage             # coverage report (missing lines shown); fails if < 100%
 ```
 
 This project maintains **100% line coverage** — new code paths, including error branches, must come
@@ -115,7 +114,7 @@ After `prek install`, the hooks run automatically on the matching git action:
 - **pre-commit:** formatting, clippy, the test suite (`just test`), and the file / secret / YAML /
   TOML / Markdown lints. The Rust hooks call the `just` recipes, so `cargo` and `just` must be on
   your `PATH`.
-- **pre-push:** the 100% coverage gate (`just coverage-check`).
+- **pre-push:** the 100% coverage gate (`just coverage`).
 - **commit-msg:** enforces [Conventional Commits](https://www.conventionalcommits.org) (e.g.
   `feat: ...`, `fix: ...`, `chore: ...`).
 

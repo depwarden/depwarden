@@ -60,7 +60,7 @@ jobs:
         with:
           tool: just,cargo-llvm-cov
       - name: Coverage (100% line-coverage gate)
-        run: just coverage-check
+        run: just coverage
 
   ci:
     needs: [lint, test, coverage]

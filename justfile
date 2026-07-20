@@ -18,21 +18,9 @@ watch:
 
 COVERAGE_FLAGS := "--ignore-filename-regex 'bin/main\\.rs'"
 
-# Show code coverage summary (excludes only the binary entry-point shim)
+# Show coverage with missing lines highlighted; fails if below 100% (excludes only the binary entry-point shim)
 coverage:
-    cargo llvm-cov --summary-only {{COVERAGE_FLAGS}}
-
-# Show coverage with per-file detail and missing lines highlighted
-coverage-full:
-    cargo llvm-cov --show-missing-lines {{COVERAGE_FLAGS}}
-
-# Open HTML coverage report in browser
-coverage-html:
-    cargo llvm-cov --open {{COVERAGE_FLAGS}}
-
-# Fail if line coverage drops below 100% (use in CI)
-coverage-check:
-    cargo llvm-cov --summary-only --fail-under-lines 100 {{COVERAGE_FLAGS}}
+    cargo llvm-cov --show-missing-lines --fail-under-lines 100 {{COVERAGE_FLAGS}}
 
 # Run all tests
 test:
