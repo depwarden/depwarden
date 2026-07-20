@@ -1,0 +1,35 @@
+.agents/skills/autofix/github.md
+  ai_agent 1-145
+.agents/skills/code-review/SKILL.md
+  ai_agent 1-158
+.claude/skills/code-review
+  ai_agent 1
+.cargo/config.toml
+  ai_agent 5-10
+.agents/skills/autofix/SKILL.md
+  ai_agent 1-339
+CLAUDE.md
+  ai_agent 5-9
+skills-lock.json
+  ai_agent 1-17
+prek.toml
+  s_59cece9dd13c4d::t_be8cc4e5051ccd 67-74
+.claude/skills/autofix
+  ai_agent 1
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.5.2",
+  "base_commit_sha": "da18d22e4d1d006d3abfa389520cbd61113606a7",
+  "prompts": {},
+  "sessions": {
+    "s_59cece9dd13c4d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "23b013fc-8846-46f7-8ca8-7a146aeae6e1",
+        "model": "claude-opus-4-8"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    }
+  }
+}
