@@ -32,7 +32,8 @@ The `justfile` wraps everything; `.cargo/config.toml` aliases `cargo loco` → `
 
 Tasks can also be invoked directly: `cargo loco task approve package:requests version:2.32.0 by:alice [note:"..."]`.
 
-CI (`.github/workflows/ci.yaml`) runs `fmt --check`, `clippy ... -D warnings`, and `cargo test --all-features --all`.
+CI (`.github/workflows/CI.yml`) has three jobs: `lint` runs `prek` (which in turn runs `fmt --check`,
+`clippy`, and other repo hooks), `test` runs `just test`, and `coverage` runs `just coverage-check`.
 
 ## Coverage gate is a hard constraint
 
@@ -56,8 +57,9 @@ The core is the **approval filter**, not generic proxying. A `GET /simple/{packa
    per-version upload timestamps. `SimpleIndex::version_from_filename` extracts the version from wheel/
    sdist filenames.
 3. **`src/filter.rs`** — the approval decision (`filter_index`, and `approved_versions`). A version is
-   approved iff **a manual approval exists** (specific version, or a blanket `version IS NULL` row for
-   the package) **OR** `uploaded_at + delay_days <= now`. Key safe-default behaviors:
+   approved iff **an exact manual approval exists** for that `(package, version)` pair **OR**
+   `uploaded_at + delay_days <= now`. There is no package-wide (blanket) approval — every approval row
+   names a specific version. Key safe-default behaviors:
    - Upload times not yet in the DB are lazily fetched from upstream and cached in `package_versions`.
    - If the upstream upload-time fetch **fails**, unknown versions are treated as **not approved** (blocked),
      but the error is swallowed (logged via `tracing::warn!`) — it does **not** propagate, so DB-cached and
@@ -80,8 +82,10 @@ The Loco `Hooks` impl is where non-obvious wiring lives:
 
 - **`package_versions`** — cache of resolved upload times (`package`, `version`, `uploaded_at`, `created_at`;
   unique on `(package, version)`). Populated lazily on first request.
-- **`package_approvals`** — manual approvals (`package`, nullable `version`, `approved_by`, `approved_at`,
-  `note`). `version IS NULL` means "approve every version of this package" (blanket approval).
+- **`package_approvals`** — manual approvals (`package`, `version`, `approved_by`, `approved_at`, `note`).
+  `version` is required (`NOT NULL`) — approvals are always for an exact `(package, version)` pair; there
+  is no package-wide (blanket) approval. `revoke` with no `version` deletes every approval row for a
+  package (a convenience "revoke all"), it does not grant one.
 
 `src/models/_entities/` is SeaORM-generated (don't edit by hand). The sibling files
 `src/models/package_versions.rs` / `package_approvals.rs` re-export the entity (`pub use ...::*`) and add

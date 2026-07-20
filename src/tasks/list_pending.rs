@@ -67,15 +67,10 @@ pub async fn pending_versions(
         #[allow(clippy::cast_precision_loss)]
         let days_remaining = (deadline - now).num_seconds() as f64 / 86_400.0;
 
-        // Check whether a manual approval exists for this exact version OR a
-        // blanket (version = NULL) approval for the package.
+        // Check whether a manual approval exists for this exact version.
         let approved_count = package_approvals::Entity::find()
             .filter(package_approvals::Column::Package.eq(&pv.package))
-            .filter(
-                sea_orm::Condition::any()
-                    .add(package_approvals::Column::Version.eq(&pv.version))
-                    .add(package_approvals::Column::Version.is_null()),
-            )
+            .filter(package_approvals::Column::Version.eq(&pv.version))
             .count(db)
             .await?;
 
@@ -244,7 +239,7 @@ mod tests {
         crate::models::package_versions::insert(db, "numpy", "2.0.0", hours_ago(3))
             .await
             .expect("seed version failed");
-        crate::models::package_approvals::insert(db, "numpy", Some("2.0.0"), "alice", None)
+        crate::models::package_approvals::insert(db, "numpy", "2.0.0", "alice", None)
             .await
             .expect("seed approval failed");
 
@@ -257,20 +252,22 @@ mod tests {
         assert!(row.approved, "approved flag should be true");
     }
 
-    /// A blanket (version = NULL) approval also sets `approved = true`.
+    /// An approval for a *different* version of the same package does not set
+    /// `approved = true` — approvals only cover the exact version approved,
+    /// there is no package-wide (blanket) approval anymore.
     #[tokio::test]
     #[serial]
-    async fn test_pending_versions_blanket_approval_sets_flag() {
+    async fn test_pending_versions_approval_for_other_version_does_not_apply() {
         let boot: BootResult = boot_test::<App>().await.expect("boot failed");
         let db = &boot.app_context.db;
 
         crate::models::package_versions::insert(db, "scipy", "1.13.0", hours_ago(4))
             .await
             .expect("seed version failed");
-        // Blanket approval: version = NULL
-        crate::models::package_approvals::insert(db, "scipy", None, "bob", None)
+        // Approval for a different version of the same package.
+        crate::models::package_approvals::insert(db, "scipy", "1.12.0", "bob", None)
             .await
-            .expect("seed blanket approval failed");
+            .expect("seed approval failed");
 
         let rows = pending_versions(db, 7).await.expect("query failed");
         let row = rows
@@ -278,7 +275,10 @@ mod tests {
             .find(|r| r.package == "scipy" && r.version == "1.13.0")
             .expect("scipy 1.13.0 must be in pending list");
 
-        assert!(row.approved, "blanket approval should set approved=true");
+        assert!(
+            !row.approved,
+            "approval for a different version must not mark this version approved"
+        );
     }
 
     /// Unapproved version shows `approved = false`.
@@ -445,7 +445,7 @@ mod tests {
     }
 
     /// `pending_versions` propagates a DB error from the approvals count query
-    /// (line 80 `?`).  Uses a partial-schema DB: `package_versions` exists and
+    /// (line 75 `?`).  Uses a partial-schema DB: `package_versions` exists and
     /// has a recent row (so the loop is entered), but `package_approvals` is
     /// missing (→ "no such table" when counting approvals).
     #[tokio::test]
@@ -486,7 +486,7 @@ mod tests {
         );
     }
 
-    /// `run()` propagates a DB error from `pending_versions` (line 124 `map_err` closure).
+    /// `run()` propagates a DB error from `pending_versions` (line 119 `map_err` closure).
     /// Override delay-days via CLI arg so the DB is actually queried.
     #[tokio::test]
     #[serial]

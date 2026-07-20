@@ -6,10 +6,28 @@
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
+use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use reqwest::{Client, StatusCode};
 use scraper::{Html, Selector};
 use serde::Deserialize;
 use thiserror::Error;
+
+// ---------------------------------------------------------------------------
+// Package name encoding
+// ---------------------------------------------------------------------------
+
+/// Percent-encode set for a package name embedded as a single upstream URL
+/// path segment. Starts from "every non-alphanumeric ASCII character" and
+/// puts back the four characters RFC 3986 defines as unreserved (`-_.~`), so
+/// only genuinely reserved/special characters are escaped. In particular this
+/// always encodes `/` and `%`, which prevents a package name from smuggling
+/// an extra path segment (e.g. via an encoded slash) or a raw percent
+/// sequence into the upstream request path.
+const PACKAGE_PATH_SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'~');
 
 // ---------------------------------------------------------------------------
 // Error type
@@ -69,13 +87,19 @@ impl SimpleIndex {
     #[must_use]
     pub fn version_from_filename(filename: &str) -> Option<String> {
         let path = std::path::Path::new(filename);
-        let is_whl = path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("whl"));
+        let extension = path.extension();
+        let is_whl = extension.is_some_and(|ext| ext.eq_ignore_ascii_case("whl"));
         if is_whl {
             // Wheel filename: {distribution}-{version}(-{build})?-{python}-{abi}-{platform}.whl
             // Parts are separated by '-', version is always the second component.
-            let without_ext = filename.strip_suffix(".whl")?;
+            //
+            // Strip the extension using its real byte length (the path stem)
+            // rather than a lowercase literal `.whl` suffix. `is_whl` above is
+            // case-insensitive, so a `.WHL` file is recognized as a wheel here
+            // but a case-sensitive `strip_suffix(".whl")` would then fail to
+            // strip it and return `None` — the two checks must agree.
+            let ext_len = extension.map_or(0, std::ffi::OsStr::len);
+            let without_ext = &filename[..filename.len() - ext_len - 1];
             let mut parts = without_ext.splitn(3, '-');
             parts.next(); // distribution
             let version = parts.next()?;
@@ -142,7 +166,11 @@ pub async fn fetch_simple_index(
     package: &str,
     accept_json: bool,
 ) -> Result<SimpleIndex> {
-    let url = format!("{}/simple/{}/", base_url.trim_end_matches('/'), package);
+    let url = format!(
+        "{}/simple/{}/",
+        base_url.trim_end_matches('/'),
+        utf8_percent_encode(package, PACKAGE_PATH_SEGMENT)
+    );
 
     let accept = if accept_json {
         "application/vnd.pypi.simple.v1+json"
@@ -204,7 +232,11 @@ pub async fn fetch_upload_times(
     base_url: &str,
     package: &str,
 ) -> Result<HashMap<String, DateTime<Utc>>> {
-    let url = format!("{}/pypi/{}/json", base_url.trim_end_matches('/'), package);
+    let url = format!(
+        "{}/pypi/{}/json",
+        base_url.trim_end_matches('/'),
+        utf8_percent_encode(package, PACKAGE_PATH_SEGMENT)
+    );
 
     let response = client.get(&url).send().await?;
 
@@ -389,18 +421,19 @@ mod tests {
         assert_eq!(SimpleIndex::version_from_filename(""), None);
     }
 
-    // Exercises the None arm of `filename.strip_suffix(".whl")?` (line 78):
-    // the file has a `.WHL` extension so `is_whl` is true (case-insensitive
-    // check), but `strip_suffix(".whl")` is case-sensitive and returns None.
+    // Regression test: an uppercase `.WHL` extension is recognized as a wheel
+    // by the case-insensitive `is_whl` check, and the version must still be
+    // extracted correctly (previously the case-sensitive `strip_suffix(".whl")`
+    // disagreed with that check and silently returned `None` for such files).
     #[test]
-    fn version_from_wheel_uppercase_ext_returns_none() {
+    fn version_from_wheel_uppercase_ext_extracts_version() {
         assert_eq!(
             SimpleIndex::version_from_filename("pkg-1.0.0-py3-none-any.WHL"),
-            None
+            Some("1.0.0".to_string())
         );
     }
 
-    // Exercises the None arm of `parts.next()?` (line 81):
+    // Exercises the None arm of `parts.next()?`:
     // after stripping ".whl" the stem contains no '-' so the second `splitn`
     // part is absent.
     #[test]
@@ -408,14 +441,14 @@ mod tests {
         assert_eq!(SimpleIndex::version_from_filename("nodash.whl"), None);
     }
 
-    // Exercises the None arm of `stem.rfind('-')?` (line 90):
+    // Exercises the None arm of `stem.rfind('-')?`:
     // the file is a valid ".tar.gz" but the stem has no '-'.
     #[test]
     fn version_from_sdist_no_dash_in_stem_returns_none() {
         assert_eq!(SimpleIndex::version_from_filename("nodash.tar.gz"), None);
     }
 
-    // Exercises the `.tgz` suffix branch (lines 83-91).
+    // Exercises the `.tgz` suffix branch.
     #[test]
     fn version_from_sdist_tgz() {
         assert_eq!(
@@ -740,6 +773,32 @@ mod tests {
             .starts_with("Package not found (404):"));
     }
 
+    // Regression test for B1: a package name containing a reserved character
+    // (here a literal `/`) must be percent-encoded before being interpolated
+    // into the upstream URL, so it cannot introduce an extra path segment.
+    // Without encoding this would request `/simple/foo/bar/` upstream instead
+    // of the intended single-segment path.
+    #[tokio::test]
+    async fn fetch_simple_index_percent_encodes_reserved_chars_in_package() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("GET", "/simple/foo%2Fbar/")
+            .match_header("accept", "text/html")
+            .with_status(200)
+            .with_header("content-type", "text/html")
+            .with_body("<!DOCTYPE html><html><body></body></html>")
+            .create_async()
+            .await;
+
+        let client = Client::new();
+        let index = fetch_simple_index(&client, &server.url(), "foo/bar", false)
+            .await
+            .unwrap();
+
+        mock.assert_async().await;
+        assert!(index.files.is_empty());
+    }
+
     #[tokio::test]
     async fn fetch_upload_times_parses_correctly() {
         let mut server = mockito::Server::new_async().await;
@@ -800,6 +859,29 @@ mod tests {
             .starts_with("Package not found (404):"));
     }
 
+    // Regression test for B1 (same as `fetch_simple_index`'s): a package name
+    // containing a reserved character must be percent-encoded the same way
+    // before being interpolated into the `/pypi/{package}/json` upstream URL.
+    #[tokio::test]
+    async fn fetch_upload_times_percent_encodes_reserved_chars_in_package() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("GET", "/pypi/foo%2Fbar/json")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"releases": {}}"#)
+            .create_async()
+            .await;
+
+        let client = Client::new();
+        let times = fetch_upload_times(&client, &server.url(), "foo/bar")
+            .await
+            .unwrap();
+
+        mock.assert_async().await;
+        assert!(times.is_empty());
+    }
+
     #[tokio::test]
     async fn fetch_simple_index_unexpected_status_returns_error() {
         let mut server = mockito::Server::new_async().await;
@@ -850,7 +932,7 @@ mod tests {
         port
     }
 
-    // Exercises the `send().await?` error path in `fetch_simple_index` (line 157)
+    // Exercises the `send().await?` error path in `fetch_simple_index` (line 184)
     // by using a URL that is guaranteed to fail at the TCP level.
     #[tokio::test]
     async fn fetch_simple_index_connection_error() {
@@ -865,7 +947,7 @@ mod tests {
     }
 
     // Exercises the `response.text().await?` error path in `fetch_simple_index`
-    // (line 181).  The server reads the full request then sends HTTP 200 headers
+    // (line 209).  The server reads the full request then sends HTTP 200 headers
     // claiming a 100-byte body but closes the connection before the body —
     // reqwest completes `send()` (headers received) but fails on `text()`.
     #[tokio::test]
@@ -886,7 +968,7 @@ mod tests {
             .starts_with("HTTP request failed:"));
     }
 
-    // Exercises the `send().await?` error path in `fetch_upload_times` (line 200).
+    // Exercises the `send().await?` error path in `fetch_upload_times` (line 241).
     #[tokio::test]
     async fn fetch_upload_times_connection_error() {
         let client = Client::new();
@@ -899,8 +981,8 @@ mod tests {
     }
 
     // Exercises the `response.text().await?` error path in `fetch_upload_times`
-    // (line 217).  Same technique: server sends 200 headers then drops connection.
-    // Exercises the `.text().await?` error branch in `fetch_upload_times` (line 217).
+    // (line 258).  Same technique: server sends 200 headers then drops connection.
+    // Exercises the `.text().await?` error branch in `fetch_upload_times` (line 258).
     // Uses `truncated_http_server_read_request` so reqwest receives the full
     // response headers (completing `send()`) before the connection drops, ensuring
     // the error is attributed to the body-read rather than the initial send.
@@ -940,7 +1022,7 @@ mod tests {
             .starts_with("Unexpected HTTP status 503"));
     }
 
-    // Exercises line 218: `serde_json::from_str` fails on invalid JSON body.
+    // Exercises line 259: `serde_json::from_str` fails on invalid JSON body.
     #[tokio::test]
     async fn fetch_upload_times_invalid_json_body() {
         let mut server = mockito::Server::new_async().await;
@@ -962,7 +1044,7 @@ mod tests {
             .starts_with("Failed to parse JSON response:"));
     }
 
-    // Exercises line 224: the `continue` branch when a release version has an
+    // Exercises line 265: the `continue` branch when a release version has an
     // empty files list — such versions are skipped silently.
     #[tokio::test]
     async fn fetch_upload_times_skips_empty_release() {
@@ -992,7 +1074,7 @@ mod tests {
         assert!(times.contains_key("2.0.0"));
     }
 
-    // Exercises line 228: `parse_upload_time` returns an error via `?` when the
+    // Exercises line 269: `parse_upload_time` returns an error via `?` when the
     // timestamp string in a release file is not valid RFC 3339.
     #[tokio::test]
     async fn fetch_upload_times_invalid_timestamp() {
@@ -1021,7 +1103,7 @@ mod tests {
             .starts_with("Failed to parse date-time"));
     }
 
-    // Exercises the `_ => {}` arm (line 232) in the "find earliest" loop:
+    // Exercises the `_ => {}` arm (line 273) in the "find earliest" loop:
     // when a subsequent file's timestamp is LATER than the current earliest,
     // it is skipped via the catch-all arm.
     #[tokio::test]
@@ -1055,7 +1137,7 @@ mod tests {
         assert_eq!(times["1.0.0"].to_rfc3339(), "2024-01-01T00:00:00+00:00");
     }
 
-    // Exercises line 277: the `?` on `attr("href")` — an `<a>` element with no
+    // Exercises line 318: the `?` on `attr("href")` — an `<a>` element with no
     // href attribute causes the filter_map closure to return None.
     #[test]
     fn parse_html_anchor_without_href_is_skipped() {
@@ -1069,7 +1151,7 @@ mod tests {
     }
 
     // Exercises the HTML parse path where `<a>` has an empty href after
-    // stripping the path (line 286: `return None`).
+    // stripping the path (line 327: `return None`).
     #[test]
     fn parse_html_empty_href_filename_is_skipped() {
         // An <a> whose href ends with '/' yields an empty filename after

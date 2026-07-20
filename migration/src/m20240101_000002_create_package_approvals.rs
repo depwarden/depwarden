@@ -21,7 +21,7 @@ impl MigrationTrait for Migration {
                             .primary_key(),
                     )
                     .col(ColumnDef::new(PackageApprovals::Package).text().not_null())
-                    .col(ColumnDef::new(PackageApprovals::Version).text().null())
+                    .col(ColumnDef::new(PackageApprovals::Version).text().not_null())
                     .col(
                         ColumnDef::new(PackageApprovals::ApprovedBy)
                             .text()

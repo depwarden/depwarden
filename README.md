@@ -54,10 +54,12 @@ just pending                              # list versions currently in quarantin
 just approve requests 2.32.0 alice        # approve a specific version
 just approve-note requests 2.32.0 alice "verified safe"
 just revoke requests 2.32.0               # revoke a version approval
-just revoke-all requests                  # revoke the package-level approval
+just revoke-all requests                  # revoke every version approval for a package
 ```
 
-Approving with no version (a blanket / package-level approval) allows every version of that package.
+Approvals are always for an exact `(package, version)` pair — there is no way to approve every
+version of a package with a single entry. `revoke-all` is a convenience that deletes every existing
+version approval for a package; it does not grant any new approval.
 
 ## Configuration
 

@@ -3,18 +3,19 @@ use sea_orm::{ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, Quer
 
 /// Insert a new `package_approvals` row.
 ///
-/// `version` may be `None` to approve all versions of a package.
+/// `version` must be an exact version string — there is no way to approve
+/// every version of a package with a single row.
 /// Returns the inserted `Model`.
 pub async fn insert(
     db: &sea_orm::DatabaseConnection,
     package: &str,
-    version: Option<&str>,
+    version: &str,
     approved_by: &str,
     note: Option<&str>,
 ) -> Result<Model, sea_orm::DbErr> {
     let active = ActiveModel {
         package: Set(package.to_owned()),
-        version: Set(version.map(str::to_owned)),
+        version: Set(version.to_owned()),
         approved_by: Set(approved_by.to_owned()),
         approved_at: Set(chrono::Utc::now().naive_utc()),
         note: Set(note.map(str::to_owned)),
@@ -51,7 +52,7 @@ mod tests {
         let model = insert(
             db,
             "requests",
-            Some("2.28.2"),
+            "2.28.2",
             "alice",
             Some("reviewed and approved"),
         )
@@ -59,25 +60,25 @@ mod tests {
         .expect("insert failed");
 
         assert_eq!(model.package, "requests");
-        assert_eq!(model.version, Some("2.28.2".to_owned()));
+        assert_eq!(model.version, "2.28.2");
         assert_eq!(model.approved_by, "alice");
         assert_eq!(model.note, Some("reviewed and approved".to_owned()));
     }
 
     #[tokio::test]
     #[serial]
-    async fn test_insert_with_null_version_approves_all_versions() {
+    async fn test_insert_requires_exact_version() {
         let boot: BootResult = boot_test::<App>().await.expect("boot failed");
         let db = &boot.app_context.db;
 
-        let model = insert(db, "certifi", None, "bob", None)
+        let model = insert(db, "certifi", "2024.6.2", "bob", None)
             .await
             .expect("insert failed");
 
         assert_eq!(model.package, "certifi");
-        assert!(
-            model.version.is_none(),
-            "version should be NULL for blanket approval"
+        assert_eq!(
+            model.version, "2024.6.2",
+            "version must be the exact approved version"
         );
         assert_eq!(model.approved_by, "bob");
         assert!(model.note.is_none());
@@ -86,7 +87,7 @@ mod tests {
         let rows = find_by_package(db, "certifi").await.expect("query failed");
 
         assert_eq!(rows.len(), 1);
-        assert!(rows[0].version.is_none());
+        assert_eq!(rows[0].version, "2024.6.2");
     }
 
     #[tokio::test]
@@ -95,12 +96,12 @@ mod tests {
         let boot: BootResult = boot_test::<App>().await.expect("boot failed");
         let db = &boot.app_context.db;
 
-        let model = insert(db, "urllib3", Some("1.26.18"), "carol", None)
+        let model = insert(db, "urllib3", "1.26.18", "carol", None)
             .await
             .expect("insert failed");
 
         assert_eq!(model.package, "urllib3");
-        assert_eq!(model.version, Some("1.26.18".to_owned()));
+        assert_eq!(model.version, "1.26.18");
         assert_eq!(model.approved_by, "carol");
         assert!(model.note.is_none());
     }
@@ -126,14 +127,14 @@ mod tests {
         let boot: BootResult = boot_test::<App>().await.expect("boot failed");
         let db = &boot.app_context.db;
 
-        insert(db, "flask", Some("2.3.0"), "alice", None)
+        insert(db, "flask", "2.3.0", "alice", None)
             .await
             .expect("first insert failed");
-        insert(db, "flask", Some("3.0.0"), "bob", Some("audited"))
+        insert(db, "flask", "3.0.0", "bob", Some("audited"))
             .await
             .expect("second insert failed");
         // A different package — must not appear in results.
-        insert(db, "werkzeug", Some("3.0.0"), "carol", None)
+        insert(db, "werkzeug", "3.0.0", "carol", None)
             .await
             .expect("third insert failed");
 
@@ -153,7 +154,7 @@ mod tests {
         let boot: BootResult = boot_test::<App>().await.expect("boot failed");
         let db = &boot.app_context.db;
 
-        let model = insert(db, "six", None, "dave", None)
+        let model = insert(db, "six", "1.16.0", "dave", None)
             .await
             .expect("insert failed");
 
@@ -172,11 +173,11 @@ mod tests {
         let boot: BootResult = boot_test::<App>().await.expect("boot failed");
         let db = &boot.app_context.db;
 
-        insert(db, "attrs", Some("23.1.0"), "alice", None)
+        insert(db, "attrs", "23.1.0", "alice", None)
             .await
             .expect("first insert failed");
 
-        let result = insert(db, "attrs", Some("23.1.0"), "bob", Some("re-reviewed")).await;
+        let result = insert(db, "attrs", "23.1.0", "bob", Some("re-reviewed")).await;
 
         assert!(
             result.is_ok(),

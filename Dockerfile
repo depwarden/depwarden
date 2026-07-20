@@ -1,5 +1,5 @@
 # ── Stage 1: builder ──────────────────────────────────────────────────────────
-FROM rust:1.88-alpine AS builder
+FROM rust:1.97-alpine AS builder
 
 # On Alpine, rustc already targets musl natively.
 # We need: musl-dev (headers/libc), gcc (C compiler for build scripts
@@ -23,7 +23,7 @@ RUN mkdir -p src/bin migration/src && \
     echo '' > migration/src/lib.rs
 
 # Pre-build all dependencies (this layer is cached as long as Cargo.lock is unchanged).
-RUN cargo build --release && \
+RUN cargo build --release --locked && \
     # Remove ALL artefacts produced from the stub sources so that Cargo will
     # fully recompile the application crates once the real sources arrive.
     # This includes the .rlib, .d, and fingerprint directories for both the
@@ -40,7 +40,7 @@ RUN cargo build --release && \
 COPY src ./src
 COPY migration/src ./migration/src
 
-RUN cargo build --release
+RUN cargo build --release --locked
 
 # Strip debug symbols to minimise the binary size.
 RUN strip target/release/depwarden-cli

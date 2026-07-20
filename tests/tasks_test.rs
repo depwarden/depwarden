@@ -82,15 +82,9 @@ async fn integration_approve_is_idempotent() {
 async fn integration_revoke_removes_approval() {
     let ctx = helpers::app_context().await;
 
-    depwarden::models::package_approvals::insert(
-        &ctx.db,
-        "revoke-pkg",
-        Some("2.0.0"),
-        "tester",
-        None,
-    )
-    .await
-    .expect("seed failed");
+    depwarden::models::package_approvals::insert(&ctx.db, "revoke-pkg", "2.0.0", "tester", None)
+        .await
+        .expect("seed failed");
 
     let vars = task::Vars::from_cli_args(vec![
         ("package".to_string(), "revoke-pkg".to_string()),
@@ -166,7 +160,7 @@ async fn integration_list_pending_pending_versions_helper() {
 async fn integration_list_pending_delete_approvals_helper() {
     let ctx = helpers::app_context().await;
 
-    depwarden::models::package_approvals::insert(&ctx.db, "del-pkg", Some("1.0.0"), "tester", None)
+    depwarden::models::package_approvals::insert(&ctx.db, "del-pkg", "1.0.0", "tester", None)
         .await
         .expect("seed failed");
 
@@ -178,23 +172,24 @@ async fn integration_list_pending_delete_approvals_helper() {
 }
 
 // ---------------------------------------------------------------------------
-// approve — blanket-approval idempotency (integration level)
+// approve — specific-version-only semantics (integration level)
 // ---------------------------------------------------------------------------
 
-/// Running `approve` when a blanket (NULL version) approval already exists for
-/// the package must not insert a redundant version-specific row.
+/// Running `approve` for a package that already has an approval for a
+/// *different* version must insert a new row — approvals are exact-version
+/// only, so an existing approval never covers any other version.
 #[tokio::test]
 #[serial]
-async fn integration_approve_skips_when_blanket_approval_exists() {
+async fn integration_approve_inserts_new_row_for_different_version() {
     let ctx = helpers::app_context().await;
 
-    // Seed a blanket approval (version = NULL).
-    depwarden::models::package_approvals::insert(&ctx.db, "blanket-pkg", None, "tester", None)
+    // Seed an approval for one specific version.
+    depwarden::models::package_approvals::insert(&ctx.db, "specific-pkg", "1.0.0", "tester", None)
         .await
         .expect("seed failed");
 
     let vars = task::Vars::from_cli_args(vec![
-        ("package".to_string(), "blanket-pkg".to_string()),
+        ("package".to_string(), "specific-pkg".to_string()),
         ("version".to_string(), "9.9.9".to_string()),
         ("by".to_string(), "tester".to_string()),
     ]);
@@ -205,14 +200,14 @@ async fn integration_approve_skips_when_blanket_approval_exists() {
     use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
 
     let count = package_approvals::Entity::find()
-        .filter(package_approvals::Column::Package.eq("blanket-pkg"))
+        .filter(package_approvals::Column::Package.eq("specific-pkg"))
         .count(&ctx.db)
         .await
         .unwrap();
 
     assert_eq!(
-        count, 1,
-        "blanket approval must prevent insertion of a redundant version-specific row"
+        count, 2,
+        "approving a different version must insert a new row, not be skipped"
     );
 }
 
@@ -251,11 +246,11 @@ async fn integration_list_pending_days_remaining_is_positive_for_quarantined_ver
     );
 }
 
-/// `days_remaining` must be negative for a version whose upload time is before
-/// the quarantine cutoff (i.e. it has aged out).
+/// A version whose upload time is before the quarantine cutoff (i.e. it has
+/// aged out) must not appear in the pending list at all.
 #[tokio::test]
 #[serial]
-async fn integration_list_pending_days_remaining_not_negative_for_in_window_version() {
+async fn integration_list_pending_excludes_versions_beyond_quarantine_window() {
     let ctx = helpers::app_context().await;
 
     // Uploaded 10 days ago — outside a 7-day window, so it won't be in the list.

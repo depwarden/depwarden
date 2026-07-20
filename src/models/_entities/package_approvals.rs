@@ -8,7 +8,7 @@ pub struct Model {
     #[sea_orm(primary_key)]
     pub id: i32,
     pub package: String,
-    pub version: Option<String>,
+    pub version: String,
     pub approved_by: String,
     pub approved_at: DateTime,
     pub note: Option<String>,

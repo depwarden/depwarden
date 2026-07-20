@@ -20,12 +20,8 @@ pub struct Approve;
 // Business logic (pure / easily testable)
 // ---------------------------------------------------------------------------
 
-/// Returns `true` when at least one approval row already exists for the given
-/// `(package, version)` pair **or** when a blanket (NULL version) approval
-/// exists for the package.
-///
-/// The blanket check prevents `approve` from inserting a redundant
-/// version-specific row when the entire package is already approved.
+/// Returns `true` when at least one approval row already exists for the exact
+/// given `(package, version)` pair.
 pub async fn already_approved(
     db: &sea_orm::DatabaseConnection,
     package: &str,
@@ -33,11 +29,7 @@ pub async fn already_approved(
 ) -> Result<bool, sea_orm::DbErr> {
     let count = package_approvals::Entity::find()
         .filter(package_approvals::Column::Package.eq(package))
-        .filter(
-            sea_orm::Condition::any()
-                .add(package_approvals::Column::Version.eq(version))
-                .add(package_approvals::Column::Version.is_null()),
-        )
+        .filter(package_approvals::Column::Version.eq(version))
         .count(db)
         .await?;
     Ok(count > 0)
@@ -82,7 +74,7 @@ impl task::Task for Approve {
         crate::models::package_approvals::insert(
             db,
             package,
-            Some(version),
+            version,
             by,
             note.map(String::as_str),
         )
@@ -128,7 +120,7 @@ mod tests {
         let boot: BootResult = boot_test::<App>().await.expect("boot failed");
         let db = &boot.app_context.db;
 
-        crate::models::package_approvals::insert(db, "requests", Some("2.32.0"), "alice", None)
+        crate::models::package_approvals::insert(db, "requests", "2.32.0", "alice", None)
             .await
             .expect("insert failed");
 
@@ -146,7 +138,7 @@ mod tests {
         let boot: BootResult = boot_test::<App>().await.expect("boot failed");
         let db = &boot.app_context.db;
 
-        crate::models::package_approvals::insert(db, "flask", Some("2.0.0"), "bob", None)
+        crate::models::package_approvals::insert(db, "flask", "2.0.0", "bob", None)
             .await
             .expect("insert failed");
 
@@ -206,66 +198,6 @@ mod tests {
             .expect("count query failed");
 
         assert_eq!(count, 1, "idempotent: only one approval row expected");
-    }
-
-    /// `already_approved` returns true when a blanket (NULL version) approval exists
-    /// for the package — a version-specific check should still be blocked.
-    #[tokio::test]
-    #[serial]
-    async fn test_already_approved_true_for_blanket_approval() {
-        let boot: BootResult = boot_test::<App>().await.expect("boot failed");
-        let db = &boot.app_context.db;
-
-        // Insert a blanket (NULL version) approval for the package.
-        crate::models::package_approvals::insert(db, "cryptography", None, "alice", None)
-            .await
-            .expect("insert failed");
-
-        // Querying for a specific version should still return true because of
-        // the blanket approval — we don't want to insert a redundant row.
-        let result = already_approved(db, "cryptography", "42.0.0")
-            .await
-            .expect("query failed");
-
-        assert!(
-            result,
-            "blanket (NULL version) approval must satisfy already_approved for any version"
-        );
-    }
-
-    /// Running `approve` when a blanket approval already exists is idempotent —
-    /// no version-specific row is inserted.
-    #[tokio::test]
-    #[serial]
-    async fn test_run_skips_when_blanket_approval_exists() {
-        let boot: BootResult = boot_test::<App>().await.expect("boot failed");
-        let ctx = &boot.app_context;
-
-        // Seed a blanket approval.
-        crate::models::package_approvals::insert(&ctx.db, "pydantic", None, "alice", None)
-            .await
-            .expect("seed insert failed");
-
-        let vars = task::Vars::from_cli_args(vec![
-            ("package".to_string(), "pydantic".to_string()),
-            ("version".to_string(), "2.7.0".to_string()),
-            ("by".to_string(), "bob".to_string()),
-        ]);
-
-        // Should succeed without inserting a new row.
-        Approve.run(ctx, &vars).await.expect("task failed");
-
-        // Only the original blanket row must exist — no version-specific row added.
-        let count = package_approvals::Entity::find()
-            .filter(package_approvals::Column::Package.eq("pydantic"))
-            .count(&ctx.db)
-            .await
-            .expect("count query failed");
-
-        assert_eq!(
-            count, 1,
-            "approve must not insert a version-specific row when a blanket approval exists"
-        );
     }
 
     /// Optional note is stored correctly.
@@ -349,7 +281,7 @@ mod tests {
     }
 
     /// `already_approved` propagates a DB error (bare `SQLite` with no schema).
-    /// Exercises the `?` error arm on line 42.
+    /// Exercises the `?` error arm on line 34.
     #[tokio::test]
     async fn test_already_approved_propagates_db_error() {
         // No migrations run → "no such table: package_approvals" → DbErr.
@@ -363,11 +295,11 @@ mod tests {
         );
     }
 
-    /// `run()` propagates a DB error from `insert()` (line 90 `map_err` closure).
+    /// `run()` propagates a DB error from `insert()` (line 76 `map_err` closure).
     ///
     /// We create a `SQLite` DB where `package_approvals` exists (so `already_approved`
     /// returns `false`) but a BEFORE INSERT trigger raises an error so that the
-    /// `active.insert(db)` call on line 82-88 fails.
+    /// `insert(db, ...)` call on line 74 fails.
     #[tokio::test]
     #[serial]
     async fn test_run_propagates_db_error_from_insert() {
@@ -388,7 +320,7 @@ mod tests {
             "CREATE TABLE package_approvals (
                 id          INTEGER PRIMARY KEY AUTOINCREMENT,
                 package     TEXT    NOT NULL,
-                version     TEXT,
+                version     TEXT    NOT NULL,
                 approved_by TEXT    NOT NULL,
                 approved_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 note        TEXT
@@ -421,7 +353,7 @@ mod tests {
         let result = Approve.run(&ctx, &vars).await;
         assert!(
             result.is_err(),
-            "DB error from insert must propagate through run() (line 90)"
+            "DB error from insert must propagate through run() (line 76)"
         );
         let err_msg = result.unwrap_err().to_string();
         assert!(
@@ -430,7 +362,7 @@ mod tests {
         );
     }
 
-    /// `run()` propagates a DB error from `already_approved` (line 76 `map_err` closure).
+    /// `run()` propagates a DB error from `already_approved` (line 68 `map_err` closure).
     /// Uses a booted `AppContext` with the DB replaced by a bare schema-less `SQLite`.
     #[tokio::test]
     #[serial]

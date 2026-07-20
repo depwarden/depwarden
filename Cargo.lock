@@ -986,6 +986,7 @@ dependencies = [
  "loco-rs",
  "migration",
  "mockito",
+ "percent-encoding",
  "regex",
  "reqwest",
  "rstest",

@@ -6,8 +6,11 @@
 //! A version is **approved** when *either* of the following holds:
 //!
 //! 1. `uploaded_at + delay_days <= now` (time-based quarantine), **or**
-//! 2. A row exists in `package_approvals` where `package = X` **and**
-//!    (`version = V` **or** `version IS NULL`).
+//! 2. An exact row exists in `package_approvals` where `package = X` **and**
+//!    `version = V`.
+//!
+//! There is no package-wide (blanket) approval — every approval row names a
+//! specific version.
 //!
 //! Files whose version cannot be parsed are passed through unchanged (safe
 //! default — we never block what we cannot identify).
@@ -118,17 +121,7 @@ pub async fn filter_index(
     let approvals = package_approvals::find_by_package(db, package).await?;
 
     // Build a set of explicitly approved specific versions.
-    let mut approved_versions: HashSet<String> = HashSet::new();
-    let mut blanket_approved = false; // true when a NULL-version approval exists
-
-    for approval in &approvals {
-        match &approval.version {
-            None => blanket_approved = true,
-            Some(v) => {
-                approved_versions.insert(v.clone());
-            }
-        }
-    }
+    let approved_versions: HashSet<String> = approvals.iter().map(|a| a.version.clone()).collect();
 
     // 5. Decide approval for each unique version.
     let now = Utc::now().naive_utc();
@@ -136,7 +129,7 @@ pub async fn filter_index(
 
     let mut version_approved: HashMap<String, bool> = HashMap::new();
     for version in &unique_versions {
-        let approved = if blanket_approved || approved_versions.contains(version) {
+        let approved = if approved_versions.contains(version) {
             true
         } else if let Some(&uploaded_at) = upload_times.get(version) {
             uploaded_at + delay <= now
@@ -171,8 +164,11 @@ pub async fn filter_index(
 /// A version is approved when *either* of the following holds:
 ///
 /// 1. Its `uploaded_at` is older than `now - config.delay_days`.
-/// 2. A row exists in `package_approvals` where `package = package` AND
-///    (`version = version` OR `version IS NULL`).
+/// 2. An exact row exists in `package_approvals` where `package = package`
+///    AND `version = version`.
+///
+/// There is no package-wide (blanket) approval — every approval row names a
+/// specific version.
 ///
 /// Upload times for versions not yet in the local DB are resolved lazily by
 /// calling [`pypi::fetch_upload_times`].  If that call fails the unknown
@@ -231,11 +227,7 @@ pub async fn approved_versions(
     // -- Step 3: load manual approvals ----------------------------------------
     let approvals = package_approvals::find_by_package(db, package).await?;
 
-    let package_approved = approvals.iter().any(|a| a.version.is_none());
-    let version_approved: HashSet<&str> = approvals
-        .iter()
-        .filter_map(|a| a.version.as_deref())
-        .collect();
+    let version_approved: HashSet<&str> = approvals.iter().map(|a| a.version.as_str()).collect();
 
     // -- Step 4: apply rules --------------------------------------------------
     let cutoff = Utc::now().naive_utc() - chrono::Duration::days(i64::from(config.delay_days));
@@ -243,7 +235,7 @@ pub async fn approved_versions(
     let result = versions
         .iter()
         .filter(|&&ver| {
-            if package_approved || version_approved.contains(ver) {
+            if version_approved.contains(ver) {
                 return true;
             }
             upload_times
@@ -362,7 +354,7 @@ mod tests {
         package_versions::insert(db, "numpy", "1.26.0", days_ago(3))
             .await
             .expect("insert failed");
-        package_approvals::insert(db, "numpy", Some("1.26.0"), "alice", None)
+        package_approvals::insert(db, "numpy", "1.26.0", "alice", None)
             .await
             .expect("approval insert failed");
 
@@ -384,13 +376,14 @@ mod tests {
         );
     }
 
-    // ── test_manual_approval_with_null_version ────────────────────────────────
+    // ── test_manual_approval_does_not_apply_to_other_versions ─────────────────
 
-    /// A package-level approval (version IS NULL) approves every version of
-    /// that package regardless of upload age.
+    /// A manual approval for one specific version must NOT approve a
+    /// different version of the same package — there is no package-wide
+    /// (blanket) approval.
     #[tokio::test]
     #[serial]
-    async fn test_manual_approval_with_null_version() {
+    async fn test_manual_approval_does_not_apply_to_other_versions() {
         let boot = boot_test::<App>().await.expect("boot failed");
         let db = &boot.app_context.db;
 
@@ -402,8 +395,8 @@ mod tests {
             .await
             .expect("insert v2 failed");
 
-        // Blanket (NULL-version) approval for the whole package.
-        package_approvals::insert(db, "certifi", None, "bob", None)
+        // Approval for only one exact version.
+        package_approvals::insert(db, "certifi", "2024.2.2", "bob", None)
             .await
             .expect("approval insert failed");
 
@@ -420,8 +413,8 @@ mod tests {
 
         assert_eq!(
             result.files.len(),
-            2,
-            "blanket approval should pass all versions"
+            1,
+            "only the exactly-approved version should pass; the other stays blocked"
         );
     }
 
@@ -589,7 +582,7 @@ mod tests {
     /// approved) are blocked.
     ///
     /// Before the fix, `filter_index` propagated the fetch error via `?`,
-    /// which meant even blanket-approved packages would return an error when
+    /// which meant even manually-approved packages would return an error when
     /// upstream was unreachable and any version was missing from the DB.
     #[tokio::test]
     #[serial]
@@ -603,8 +596,8 @@ mod tests {
             .expect("insert failed");
 
         // "2.0.0" is brand-new and NOT in the DB — normally requires a fetch.
-        // Blanket approval means it should be served regardless.
-        package_approvals::insert(db, "fi-fetch-fail-pkg", None, "alice", None)
+        // An exact-version approval means it should be served regardless.
+        package_approvals::insert(db, "fi-fetch-fail-pkg", "2.0.0", "alice", None)
             .await
             .expect("approval insert failed");
 
@@ -634,11 +627,11 @@ mod tests {
 
         mock.assert_async().await;
 
-        // Both files must be present: 1.0.0 via time-gate, 2.0.0 via blanket approval.
+        // Both files must be present: 1.0.0 via time-gate, 2.0.0 via exact-version approval.
         assert_eq!(
             result.files.len(),
             2,
-            "blanket-approved package must be fully served even when upstream is down"
+            "manually-approved version must be served even when upstream is down"
         );
     }
 
@@ -793,7 +786,7 @@ mod tests {
         package_versions::insert(db, "av-manual-pkg", "3.0.0", from_now(-1))
             .await
             .expect("insert failed");
-        package_approvals::insert(db, "av-manual-pkg", Some("3.0.0"), "alice", None)
+        package_approvals::insert(db, "av-manual-pkg", "3.0.0", "alice", None)
             .await
             .expect("approval insert failed");
 
@@ -804,12 +797,13 @@ mod tests {
         assert_eq!(result, vec!["3.0.0"]);
     }
 
-    // -- package_level_approval ---------------------------------------------
+    // -- approval_is_version_specific_only -----------------------------------
 
-    /// A package-level approval (version IS NULL) approves all versions.
+    /// An approval for one version does NOT approve a different version of
+    /// the same package — there is no package-wide (blanket) approval.
     #[tokio::test]
     #[serial]
-    async fn av_package_level_approval() {
+    async fn av_approval_is_version_specific_only() {
         let boot = boot_test::<App>().await.expect("boot failed");
         let db = &boot.app_context.db;
         let client = reqwest::Client::new();
@@ -819,24 +813,27 @@ mod tests {
         };
 
         // Both recent versions would be blocked by 30-day delay
-        package_versions::insert(db, "av-blanket-pkg", "1.0.0", from_now(-1))
+        package_versions::insert(db, "av-specific-pkg", "1.0.0", from_now(-1))
             .await
             .expect("insert v1 failed");
-        package_versions::insert(db, "av-blanket-pkg", "1.1.0", from_now(-1))
+        package_versions::insert(db, "av-specific-pkg", "1.1.0", from_now(-1))
             .await
             .expect("insert v2 failed");
-        // Blanket approval (version IS NULL)
-        package_approvals::insert(db, "av-blanket-pkg", None, "bob", None)
+        // Approval for only "1.0.0" — must not cover "1.1.0".
+        package_approvals::insert(db, "av-specific-pkg", "1.0.0", "bob", None)
             .await
             .expect("approval insert failed");
 
-        let result = approved_versions(db, &client, &config, "av-blanket-pkg", &["1.0.0", "1.1.0"])
-            .await
-            .expect("filter failed");
+        let result =
+            approved_versions(db, &client, &config, "av-specific-pkg", &["1.0.0", "1.1.0"])
+                .await
+                .expect("filter failed");
 
-        assert_eq!(result.len(), 2, "both versions should be approved");
-        assert!(result.contains(&"1.0.0".to_owned()));
-        assert!(result.contains(&"1.1.0".to_owned()));
+        assert_eq!(
+            result,
+            vec!["1.0.0"],
+            "only the exactly-approved version should be approved"
+        );
     }
 
     // -- mixed_versions -----------------------------------------------------
@@ -865,7 +862,7 @@ mod tests {
         package_versions::insert(db, "av-mix-pkg", "1.2.0", from_now(-1))
             .await
             .expect("insert v3 failed");
-        package_approvals::insert(db, "av-mix-pkg", Some("1.2.0"), "carol", None)
+        package_approvals::insert(db, "av-mix-pkg", "1.2.0", "carol", None)
             .await
             .expect("approval insert failed");
 
@@ -1032,7 +1029,7 @@ mod tests {
     }
 
     /// `filter_index` propagates a DB error from `find_by_package_version`
-    /// (exercises the `?` error branch on line 78).
+    /// (exercises the `?` error branch on line 81).
     #[tokio::test]
     async fn fi_db_error_on_find_by_package_version() {
         let db = bare_db().await;
@@ -1048,7 +1045,7 @@ mod tests {
     }
 
     /// `approved_versions` propagates a DB error from `find_by_package_version`
-    /// (exercises the `?` error branch on line 197).
+    /// (exercises the `?` error branch on line 193).
     #[tokio::test]
     async fn av_db_error_on_find_by_package_version() {
         let db = bare_db().await;
@@ -1086,7 +1083,7 @@ mod tests {
     }
 
     /// `filter_index` propagates a DB error from `find_by_package`
-    /// (exercises the `?` error branch on line 118).
+    /// (exercises the `?` error branch on line 121).
     ///
     /// `find_by_package_version` must return `None` (no row), so the version
     /// goes into `missing_versions` and an upstream fetch is attempted.
@@ -1122,7 +1119,7 @@ mod tests {
     }
 
     /// `approved_versions` propagates a DB error from `find_by_package`
-    /// (exercises the `?` error branch on line 232).
+    /// (exercises the `?` error branch on line 228).
     #[tokio::test]
     async fn av_db_error_on_find_by_package() {
         // DB has package_versions but NOT package_approvals.
@@ -1150,7 +1147,7 @@ mod tests {
         );
     }
 
-    /// Exercises line 217 (the `None` arm of `if let Some(&remote_dt)`):
+    /// Exercises line 208 (the `None` arm of `if let Some(&remote_dt)`):
     /// a version is missing from the DB, the upstream fetch succeeds but does
     /// NOT include that version in its response, so `remote_times.get(ver)`
     /// returns `None` and the version stays absent from `upload_times`.
@@ -1196,7 +1193,7 @@ mod tests {
     }
 
     /// `approved_versions` propagates a DB error — exercises the `?` error
-    /// branch on line 197 (`find_by_package_version`) when the database has no
+    /// branch on line 193 (`find_by_package_version`) when the database has no
     /// schema (bare in-memory `SQLite`).  This also acts as a regression guard
     /// for the error-propagation path through `approved_versions`.
     #[tokio::test]

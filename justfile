@@ -89,7 +89,7 @@ approve PACKAGE VERSION BY:
 
 # Approve with a note: just approve-note requests 2.32.0 alice "verified safe"
 approve-note PACKAGE VERSION BY NOTE:
-    LOCO_ENV=development cargo loco task approve package:{{PACKAGE}} version:{{VERSION}} by:{{BY}} note:{{NOTE}}
+    LOCO_ENV=development cargo loco task approve package:{{PACKAGE}} version:{{VERSION}} by:{{BY}} note:"{{NOTE}}"
 
 # Revoke a specific version approval: just revoke requests 2.32.0
 revoke PACKAGE VERSION:
