@@ -8,13 +8,8 @@ publish = false
 name = "migration"
 path = "src/lib.rs"
 
-# Inherit the workspace lint policy (forbids `unsafe`).
-[lints]
-workspace = true
-
 [dependencies]
 loco-rs = { workspace = true }
-
 
 [dependencies.sea-orm-migration]
 version = "1.1.0"
@@ -22,5 +17,9 @@ features = [
   # Enable at least one `ASYNC_RUNTIME` and `DATABASE_DRIVER` feature if you want to run migration via CLI.
   # View the list of supported features at https://www.sea-ql.org/SeaORM/docs/install-and-config/database-and-async-runtime.
   # e.g.
-  "runtime-tokio-rustls", # `ASYNC_RUNTIME` feature
+  "runtime-tokio-rustls",  # `ASYNC_RUNTIME` feature
 ]
+
+# Inherit the workspace lint policy (forbids `unsafe`).
+[lints]
+workspace = true

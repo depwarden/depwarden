@@ -1,0 +1,20 @@
+# Config file for yaml linter
+---
+extends: default
+
+rules:
+  line-length: disable
+  # GitHub Actions workflows use `on:` as a key; don't flag it as truthy.
+  truthy:
+    check-keys: false
+  # Action SHA-pin comments (`uses: x@sha # vX.Y.Z`) use a single space.
+  comments:
+    min-spaces-from-content: 1
+
+ignore: |
+  .cache
+  node_modules
+  target
+  # Loco config YAMLs use Jinja templating and are not valid plain YAML.
+  config/development.yaml
+  config/test.yaml

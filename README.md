@@ -92,6 +92,31 @@ just coverage-check       # fail if line coverage < 100%
 This project maintains **100% line coverage** — new code paths, including error branches, must come
 with tests. See `CLAUDE.md` for architecture notes and conventions.
 
+### Git hooks (prek)
+
+Git hooks are managed with [prek](https://prek.j178.dev) — a fast, Rust-based drop-in replacement for
+`pre-commit`. The hook set is defined in `prek.toml`. Install prek once with cargo:
+
+```sh
+cargo install --locked prek
+```
+
+Then enable the hooks in your clone:
+
+```sh
+prek install            # wire up the pre-commit, pre-push, and commit-msg hooks
+prek run --all-files    # run every hook across the repo (this is what CI runs)
+```
+
+After `prek install`, the hooks run automatically on the matching git action:
+
+- **pre-commit:** formatting, clippy, the test suite (`just test`), and the file / secret / YAML /
+  TOML / Markdown lints. The Rust hooks call the `just` recipes, so `cargo` and `just` must be on
+  your `PATH`.
+- **pre-push:** the 100% coverage gate (`just coverage-check`).
+- **commit-msg:** enforces [Conventional Commits](https://www.conventionalcommits.org) (e.g.
+  `feat: ...`, `fix: ...`, `chore: ...`).
+
 ## Deployment
 
 - **Docker (server):** multi-stage `Dockerfile` (musl/Alpine, rustls — no OpenSSL) produces a small
