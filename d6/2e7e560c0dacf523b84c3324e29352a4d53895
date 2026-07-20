@@ -1,0 +1,120 @@
+rust-toolchain.toml
+  s_59cece9dd13c4d::t_a552cff097de62 1-3
+.github/dependabot.yml
+  s_59cece9dd13c4d::t_2cc5e0bd9ef561 13-16
+.github/workflows/CI.yml
+  s_59cece9dd13c4d::t_62c3666dcda579 26,42,56
+  s_59cece9dd13c4d::t_3becafe91e34dc 12-14
+src/tasks/approve.rs
+  s_59cece9dd13c4d::t_ae1ab99ccae96c 298,302
+  s_59cece9dd13c4d::t_82b4d5396928df 23-24,32
+  s_59cece9dd13c4d::t_8a0b4c64e69183 77
+  s_59cece9dd13c4d::t_27e636d21320b5 123,141
+  s_59cece9dd13c4d::t_483027e1e3e261 284
+  s_59cece9dd13c4d::t_14c8f260d46231 323,356
+  s_59cece9dd13c4d::t_7086d2d2427f29 365
+src/filter.rs
+  s_59cece9dd13c4d::t_2c933b930539e0 585,599-600,630,634
+  s_59cece9dd13c4d::t_ac47ba80405fd7 1086
+  s_59cece9dd13c4d::t_8e240c0b6c165a 1048
+  s_59cece9dd13c4d::t_61c8b2f09a7fbd 124,132
+  s_59cece9dd13c4d::t_7fe4b6fc44a391 1196
+  s_59cece9dd13c4d::t_86f6b90534e29b 167-171
+  s_59cece9dd13c4d::t_c5a84dedc3156f 357
+  s_59cece9dd13c4d::t_337dbe72483987 800,802-803,806,816,819,822-823,832-836
+  s_59cece9dd13c4d::t_ea27e706e95cbe 865
+  s_59cece9dd13c4d::t_b6dbba6608e39d 1150
+  s_59cece9dd13c4d::t_6bc88bd03cbf68 1122
+  s_59cece9dd13c4d::t_727113629a38c7 789
+  s_59cece9dd13c4d::t_559c97fb18a8ac 1032
+  s_59cece9dd13c4d::t_e68eef3de7773b 9-13
+  s_59cece9dd13c4d::t_8a0b4c64e69183 827-830
+  s_59cece9dd13c4d::t_5ce8f3d6884287 230,238
+  s_59cece9dd13c4d::t_e29e3e781464d3 379,381-383,386,398-399,416-417
+justfile
+  s_59cece9dd13c4d::t_a1a4130efe215b 92
+src/pypi/mod.rs
+  s_59cece9dd13c4d::t_13e9cdeb381f9a 862-884
+  s_59cece9dd13c4d::t_d847974a419c8e 169-173
+  s_59cece9dd13c4d::t_1bdc0b0d93b9db 9,15-30
+  s_59cece9dd13c4d::t_e941278954a40a 444,451
+  s_59cece9dd13c4d::t_e6d4ce50ddd013 90-91,95-102
+  s_59cece9dd13c4d::t_f820d2acae7ada 935
+  s_59cece9dd13c4d::t_aad982c8129141 950
+  s_59cece9dd13c4d::t_852a6635a4f80e 235-239
+  s_59cece9dd13c4d::t_ce82f1365bf12a 424-427,429,432,436
+  s_59cece9dd13c4d::t_38850902fc6c30 971
+  s_59cece9dd13c4d::t_edf416edabbfac 776-801
+  s_59cece9dd13c4d::t_8d4a854d8bf9f4 1106
+  s_59cece9dd13c4d::t_6eea58a529362f 984-985
+  s_59cece9dd13c4d::t_605f1b025a03ed 1025,1047,1077
+  s_59cece9dd13c4d::t_004c6181a7ee40 1140
+  s_59cece9dd13c4d::t_b2455e0f83b796 1154
+  s_59cece9dd13c4d::t_a2e29b0332afd3 31
+README.md
+  s_59cece9dd13c4d::t_4b33946e2c0d9c 57,60-62
+Cargo.toml
+  s_59cece9dd13c4d::t_f5578c919eab20 32
+tests/tasks_test.rs
+  s_59cece9dd13c4d::t_6a092949e8532f 187
+  s_59cece9dd13c4d::t_ef5082332bd1ff 85-87
+  s_59cece9dd13c4d::t_7bbbc0aedaf0b0 175,178-180,183,186,192,203,209-210
+  s_59cece9dd13c4d::t_3eba2350296a44 249-250,253
+  s_59cece9dd13c4d::t_51f1f783835108 163
+src/models/package_approvals.rs
+  s_59cece9dd13c4d::t_f6623e57f40dee 63,70,74,79-81,90,99,104
+  s_59cece9dd13c4d::t_0cdb3d9aaa9c45 130,133,137
+  s_59cece9dd13c4d::t_8a0b4c64e69183 55
+  s_59cece9dd13c4d::t_14e72b3c39e6c4 157
+  s_59cece9dd13c4d::t_45a0ed37568be1 176,180
+  s_59cece9dd13c4d::t_079bb4625688d0 6-7,12,18
+src/models/_entities/package_approvals.rs
+  s_59cece9dd13c4d::t_8e15b087ba26c6 11
+src/tasks/list_pending.rs
+  s_59cece9dd13c4d::t_1f13bb4c5465d7 255-257,260,267-268,270,278-281
+  s_59cece9dd13c4d::t_5891b6b081ae49 242
+  s_59cece9dd13c4d::t_e6d9de8febd98b 448
+  s_59cece9dd13c4d::t_8495eaf539bb4d 70,73
+  s_59cece9dd13c4d::t_d5481752f3d518 489
+CLAUDE.md
+  s_59cece9dd13c4d::t_ac0e2a3e1179f9 35-36
+  s_59cece9dd13c4d::t_f73201a684a1f9 85-88
+  s_59cece9dd13c4d::t_1613fbe517998b 60-62
+src/tasks/revoke.rs
+  s_59cece9dd13c4d::t_4f93b8a5bcaa44 144,147,159-160,163,167,169-172,178
+  s_59cece9dd13c4d::t_2777d1387f0ef1 5-6
+  s_59cece9dd13c4d::t_62c341acb01b13 198-200
+  s_59cece9dd13c4d::t_97e7143851de05 218
+  s_59cece9dd13c4d::t_d73713280d3f85 251-253,256,262-269
+  s_59cece9dd13c4d::t_404fb170a0d8e6 195
+  s_59cece9dd13c4d::t_4f589823349f11 24,26-28,38-40
+  s_59cece9dd13c4d::t_e56eab37d82820 55-57
+  s_59cece9dd13c4d::t_2fff342eb563a8 76,83
+  s_59cece9dd13c4d::t_c3554074803135 125
+  s_59cece9dd13c4d::t_53a3c4758c6802 260-261
+  s_59cece9dd13c4d::t_e88acf0fdcb789 270-277,279-282,293
+Dockerfile
+  s_59cece9dd13c4d::t_eda1d36356b0f7 26
+  s_59cece9dd13c4d::t_668e926d9a8178 2
+  s_59cece9dd13c4d::t_3a7cb43bcd1eb3 43
+migration/src/m20240101_000002_create_package_approvals.rs
+  s_59cece9dd13c4d::t_d1b4bd806cd7f2 24
+Cargo.lock
+  s_59cece9dd13c4d::t_34b39c8eec5837 989
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.14",
+  "base_commit_sha": "d62e7e560c0dacf523b84c3324e29352a4d53895",
+  "prompts": {},
+  "sessions": {
+    "s_59cece9dd13c4d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "23b013fc-8846-46f7-8ca8-7a146aeae6e1",
+        "model": "claude-opus-4-8"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    }
+  }
+}
