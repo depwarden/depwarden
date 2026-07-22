@@ -1,0 +1,68 @@
+migration/src/m20240101_000002_create_package_approvals.rs
+  s_59cece9dd13c4d::t_6a3b687a4694ef 39-60
+src/models/package_versions.rs
+  s_59cece9dd13c4d::t_d87e99baf3bdcd 202-212,215-217,260-263
+  s_59cece9dd13c4d::t_f88bad1db4e171 232
+  s_59cece9dd13c4d::t_5585e599fa1e19 38-46,51-71
+  s_59cece9dd13c4d::t_877875d85b7bf3 190-201,213-214,218-231,233-259,264
+  s_59cece9dd13c4d::t_fbc8b1b9142eaa 2-3
+  s_59cece9dd13c4d::t_9fe69f028fa72f 47-50
+src/models/package_approvals.rs
+  s_59cece9dd13c4d::t_d87e99baf3bdcd 287-289
+  s_59cece9dd13c4d::t_ae9751281694d4 40-48,53-70
+  s_59cece9dd13c4d::t_0aa40f002a5b05 201-204,207,218-286
+  s_59cece9dd13c4d::t_f1c666c3cf1f9e 49-52
+  s_59cece9dd13c4d::t_4fca9ea50a6ce7 2-3
+src/tasks/approve.rs
+  s_59cece9dd13c4d::t_e00966ce8f3089 381-385,388,405-444
+  s_59cece9dd13c4d::t_2508e78bcee0b6 73,80-82
+  s_59cece9dd13c4d::t_61df14a334ac31 372
+  s_59cece9dd13c4d::t_54c4d2ba92fa8a 66-72,83-86,98
+  s_59cece9dd13c4d::t_5c093dbeea2731 87,92-97
+  s_59cece9dd13c4d::t_d87e99baf3bdcd 88-91
+  s_59cece9dd13c4d::t_0132e2b0d21974 312-313,315-318
+  s_59cece9dd13c4d::t_b6f007819860df 99
+src/filter.rs
+  s_59cece9dd13c4d::t_999f97b91709a5 775-777,783-787
+  s_59cece9dd13c4d::t_16f5d839801e9c 78-79
+  s_59cece9dd13c4d::t_ca58692a652fbd 1260-1261,1263-1267
+  s_59cece9dd13c4d::t_db052cde81cc8b 1321,1325-1328
+  s_59cece9dd13c4d::t_a0bbd070ad81a0 1292,1296-1297
+  s_59cece9dd13c4d::t_d7243b81ff200c 1107-1172,1181-1191
+  s_59cece9dd13c4d::t_da0a1c74374664 1370-1373
+  s_59cece9dd13c4d::t_d87e99baf3bdcd 782
+  s_59cece9dd13c4d::t_3323d43998d007 74,76-77,81-137,140-141,144-145,148-158,162,164-169,185-186,188,192-198,201,230-231,233,235,237
+  s_59cece9dd13c4d::t_b50ffc709a76a9 146-147
+  s_59cece9dd13c4d::t_d4e5282f1f85a2 142-143
+  s_59cece9dd13c4d::t_ddf909eda88b20 699-774,778-781,788-799
+  s_59cece9dd13c4d::t_2991f691f09cb7 1173-1180
+  s_59cece9dd13c4d::t_edd4aea80b3eca 1206-1207,1218,1222-1223,1233,1238
+.github/workflows/check-stale-prek-hooks.yml
+  s_59cece9dd13c4d::t_0d9cd9ad2ccc00 18
+src/tasks/revoke.rs
+  s_59cece9dd13c4d::t_fdf7b8cc1fa367 188-190,193,199-200,202,207,209-214
+src/tasks/list_pending.rs
+  s_59cece9dd13c4d::t_334ae62e7dc9c5 508-512
+  s_59cece9dd13c4d::t_fe7cb06bc6e538 574
+  s_59cece9dd13c4d::t_53ecb16457a68e 7-8,16,20
+  s_59cece9dd13c4d::t_60e4043bf09633 326-367
+  s_59cece9dd13c4d::t_c2fa2efa411758 492-493
+  s_59cece9dd13c4d::t_97a1770b76ec46 66-83,90-94,101
+  s_59cece9dd13c4d::t_a2d503d176f807 551
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.14",
+  "base_commit_sha": "1d8a98bc076ae410e7d1f36e310c6b517be923e8",
+  "prompts": {},
+  "sessions": {
+    "s_59cece9dd13c4d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "23b013fc-8846-46f7-8ca8-7a146aeae6e1",
+        "model": "claude-opus-4-8"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    }
+  }
+}
