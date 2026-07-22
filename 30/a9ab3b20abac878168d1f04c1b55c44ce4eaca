@@ -1,0 +1,19 @@
+justfile
+  s_59cece9dd13c4d::t_801611d41c6dc1 27
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.15",
+  "base_commit_sha": "30a9ab3b20abac878168d1f04c1b55c44ce4eaca",
+  "prompts": {},
+  "sessions": {
+    "s_59cece9dd13c4d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "23b013fc-8846-46f7-8ca8-7a146aeae6e1",
+        "model": "claude-opus-4-8"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    }
+  }
+}
