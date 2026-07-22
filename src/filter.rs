@@ -265,6 +265,7 @@ mod tests {
                     url: format!("https://files.pypi.org/packages/{name}"),
                     requires_python: None,
                     yanked: false,
+                    hashes: std::collections::HashMap::new(),
                 })
                 .collect(),
         }

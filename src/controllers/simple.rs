@@ -200,7 +200,7 @@ struct JsonMeta {
 struct JsonFile<'a> {
     filename: &'a str,
     url: &'a str,
-    hashes: std::collections::HashMap<&'static str, &'static str>,
+    hashes: &'a std::collections::HashMap<String, String>,
     yanked: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     requires_python: Option<&'a str>,
@@ -216,7 +216,7 @@ fn render_json(package: &str, files: &[PackageFile]) -> impl IntoResponse {
             .map(|f| JsonFile {
                 filename: &f.filename,
                 url: &f.url,
-                hashes: std::collections::HashMap::new(),
+                hashes: &f.hashes,
                 yanked: f.yanked,
                 requires_python: f.requires_python.as_deref(),
             })
@@ -718,6 +718,10 @@ mod tests {
         );
         assert!(first_file["url"].is_string(), "url must be present");
         assert!(first_file["hashes"].is_object(), "hashes must be present");
+        assert_eq!(
+            first_file["hashes"]["sha256"], "abc",
+            "the upstream sha256 hash must be passed through, not dropped"
+        );
         assert!(first_file["yanked"].is_boolean(), "yanked must be present");
     }
 
@@ -930,6 +934,7 @@ mod tests {
                 url: "/packages/my-pkg-1.0.tar.gz#sha256=ab\"cd".to_string(),
                 requires_python: Some(">=3.8,<4".to_string()),
                 yanked: true,
+                hashes: std::collections::HashMap::new(),
             },
             // File with an ampersand in filename and no requires-python.
             PackageFile {
@@ -937,6 +942,7 @@ mod tests {
                 url: "/packages/pkg&name-2.0.tar.gz".to_string(),
                 requires_python: None,
                 yanked: false,
+                hashes: std::collections::HashMap::new(),
             },
         ];
 

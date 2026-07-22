@@ -68,6 +68,10 @@ pub struct PackageFile {
     pub url: String,
     pub requires_python: Option<String>,
     pub yanked: bool,
+    /// Content hashes keyed by algorithm (e.g. `sha256`). Parsed from the PEP 691
+    /// `hashes` object or the PEP 503 URL `#<algo>=<hex>` fragment, and surfaced
+    /// so downstream `pip --require-hashes` verification keeps working.
+    pub hashes: HashMap<String, String>,
 }
 
 /// The parsed simple index for one package.
@@ -137,6 +141,8 @@ struct Pep691File {
     /// PEP 700 – a yanked file has a non-null `yanked` field (string reason or empty string).
     #[serde(default)]
     yanked: Option<serde_json::Value>,
+    #[serde(default)]
+    hashes: HashMap<String, String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -302,6 +308,7 @@ fn parse_pep691_json(body: &str) -> Result<SimpleIndex> {
                 url: f.url,
                 requires_python: f.requires_python,
                 yanked,
+                hashes: f.hashes,
             }
         })
         .collect();
@@ -331,11 +338,22 @@ fn parse_html_simple_index(body: &str) -> SimpleIndex {
                 .attr("data-requires-python")
                 .map(str::to_string);
             let yanked = element.value().attr("data-yanked").is_some();
+            // PEP 503 encodes the hash in the URL fragment: `...#<algo>=<hex>`.
+            let hashes = href
+                .split_once('#')
+                .and_then(|(_, frag)| frag.split_once('='))
+                .map(|(algo, hex)| {
+                    let mut m = HashMap::new();
+                    m.insert(algo.to_string(), hex.to_string());
+                    m
+                })
+                .unwrap_or_default();
             Some(PackageFile {
                 filename,
                 url,
                 requires_python,
                 yanked,
+                hashes,
             })
         })
         .collect();
@@ -497,6 +515,10 @@ mod tests {
         let first = &index.files[0];
         assert_eq!(first.filename, "requests-2.31.0.tar.gz");
         assert_eq!(first.url, "/packages/requests-2.31.0.tar.gz#sha256=abc123");
+        assert_eq!(
+            first.hashes.get("sha256").map(String::as_str),
+            Some("abc123")
+        );
         assert_eq!(first.requires_python, Some(">=3.7".to_string()));
         assert!(!first.yanked);
 
@@ -524,6 +546,8 @@ mod tests {
 
         let index = parse_html_simple_index(html);
         assert_eq!(index.files[0].requires_python, None);
+        // No `#<algo>=<hex>` fragment → no hashes.
+        assert!(index.files[0].hashes.is_empty());
     }
 
     #[test]
@@ -567,6 +591,10 @@ mod tests {
             "https://files.pypi.org/packages/requests-2.32.0.tar.gz"
         );
         assert_eq!(first.requires_python, Some(">=3.8".to_string()));
+        assert_eq!(
+            first.hashes.get("sha256").map(String::as_str),
+            Some("abc123")
+        );
         assert!(!first.yanked);
 
         let second = &index.files[1];
@@ -580,6 +608,8 @@ mod tests {
         assert_eq!(index.files.len(), 1);
         assert_eq!(index.files[0].requires_python, None);
         assert!(!index.files[0].yanked);
+        // Empty PEP 691 `hashes` object → empty map.
+        assert!(index.files[0].hashes.is_empty());
     }
 
     #[test]
