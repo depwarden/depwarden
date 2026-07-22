@@ -1,4 +1,6 @@
 pub use crate::models::_entities::package_approvals::*;
+use std::collections::HashSet;
+
 use sea_orm::{ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter};
 
 /// Insert a new `package_approvals` row.
@@ -33,6 +35,37 @@ pub async fn find_by_package(
         .filter(Column::Package.eq(package))
         .all(db)
         .await
+}
+
+/// Batch-check which of `versions` are manually approved for `package`, in a
+/// single query.
+///
+/// Returns the subset of `versions` for which an exact `(package, version)`
+/// approval row exists. There is no package-wide (blanket) approval — a
+/// version not present in the returned set is simply not (yet) approved.
+///
+/// An empty `versions` slice short-circuits to an empty set without touching
+/// the database.
+// Concrete `HashSet<_>` return type is the simplest shape for callers
+// (`filter.rs`, `list_pending.rs`) that just need membership checks;
+// genericizing over the hasher would add noise for no benefit here.
+#[allow(clippy::implicit_hasher)]
+pub async fn find_approved(
+    db: &sea_orm::DatabaseConnection,
+    package: &str,
+    versions: &[String],
+) -> Result<HashSet<String>, sea_orm::DbErr> {
+    if versions.is_empty() {
+        return Ok(HashSet::new());
+    }
+
+    let rows = Entity::find()
+        .filter(Column::Package.eq(package))
+        .filter(Column::Version.is_in(versions.iter().cloned()))
+        .all(db)
+        .await?;
+
+    Ok(rows.into_iter().map(|row| row.version).collect())
 }
 
 #[cfg(test)]
@@ -165,11 +198,13 @@ mod tests {
         );
     }
 
-    /// The same package+version pair can have multiple approval rows
-    /// (approvals are not unique-constrained).
+    /// A second approval row for the same exact `(package, version)` pair is
+    /// now rejected at the DB layer by the `UNIQUE(package, version)` index —
+    /// approvals are idempotent: re-approving an already-approved version
+    /// must not create a duplicate row.
     #[tokio::test]
     #[serial]
-    async fn test_duplicate_approval_is_allowed() {
+    async fn test_duplicate_approval_violates_unique_constraint() {
         let boot: BootResult = boot_test::<App>().await.expect("boot failed");
         let db = &boot.app_context.db;
 
@@ -180,8 +215,78 @@ mod tests {
         let result = insert(db, "attrs", "23.1.0", "bob", Some("re-reviewed")).await;
 
         assert!(
-            result.is_ok(),
-            "duplicate approvals for the same package+version should be permitted"
+            result.is_err(),
+            "duplicate approvals for the same package+version must be rejected by the unique index"
+        );
+    }
+
+    // -- find_approved --------------------------------------------------------
+
+    /// `find_approved` returns only the subset of requested versions that
+    /// have an approval row, resolved in a single query, excluding both a
+    /// version that was never approved and one approved for a different
+    /// package.
+    #[tokio::test]
+    #[serial]
+    async fn test_find_approved_returns_found_subset() {
+        let boot: BootResult = boot_test::<App>().await.expect("boot failed");
+        let db = &boot.app_context.db;
+
+        insert(db, "pandas", "2.1.0", "alice", None)
+            .await
+            .expect("insert failed");
+        insert(db, "pandas", "2.2.0", "bob", None)
+            .await
+            .expect("insert failed");
+        // Different package, same version string — must not leak into result.
+        insert(db, "polars", "2.3.0", "carol", None)
+            .await
+            .expect("insert failed");
+
+        let versions = vec![
+            "2.1.0".to_string(),
+            "2.2.0".to_string(),
+            "2.3.0".to_string(), // not approved for pandas
+        ];
+
+        let found = find_approved(db, "pandas", &versions)
+            .await
+            .expect("query failed");
+
+        assert_eq!(found.len(), 2);
+        assert!(found.contains("2.1.0"));
+        assert!(found.contains("2.2.0"));
+        assert!(!found.contains("2.3.0"));
+    }
+
+    /// An empty `versions` slice returns an empty set without querying the DB.
+    #[tokio::test]
+    #[serial]
+    async fn test_find_approved_empty_input_returns_empty_set() {
+        let boot: BootResult = boot_test::<App>().await.expect("boot failed");
+        let db = &boot.app_context.db;
+
+        let found = find_approved(db, "anypkg", &[])
+            .await
+            .expect("query failed");
+
+        assert!(found.is_empty());
+    }
+
+    /// `find_approved` propagates a DB error (bare `SQLite` with no schema).
+    #[tokio::test]
+    async fn test_find_approved_propagates_db_error() {
+        // No migrations run → "no such table: package_approvals" → DbErr.
+        let db = sea_orm::Database::connect("sqlite::memory:")
+            .await
+            .expect("in-memory SQLite failed");
+
+        let versions = vec!["1.0.0".to_string()];
+        let result = find_approved(&db, "pkg", &versions).await;
+
+        assert!(
+            result.is_err(),
+            "DB error must propagate from find_approved"
         );
     }
 }

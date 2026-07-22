@@ -36,6 +36,28 @@ impl MigrationTrait for Migration {
                     .col(ColumnDef::new(PackageApprovals::Note).text().null())
                     .to_owned(),
             )
+            .await?;
+
+        manager
+            .create_index(
+                Index::create()
+                    .name("idx_package_approvals_package_version_unique")
+                    .table(PackageApprovals::Table)
+                    .col(PackageApprovals::Package)
+                    .col(PackageApprovals::Version)
+                    .unique()
+                    .to_owned(),
+            )
+            .await?;
+
+        manager
+            .create_index(
+                Index::create()
+                    .name("idx_package_approvals_package")
+                    .table(PackageApprovals::Table)
+                    .col(PackageApprovals::Package)
+                    .to_owned(),
+            )
             .await
     }
 

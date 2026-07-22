@@ -15,6 +15,6 @@ jobs:
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
       - name: Install prek
-        run: curl -fsSL https://raw.githubusercontent.com/j178/prek/main/install.sh | sh
+        run: curl --proto '=https' --tlsv1.2 -LsSf https://github.com/j178/prek/releases/download/v0.4.10/prek-installer.sh | sh
       - name: Check prek hooks are up to date
         run: prek autoupdate --check --cooldown-days 14

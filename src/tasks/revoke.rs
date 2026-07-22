@@ -185,25 +185,33 @@ mod tests {
         assert_eq!(remaining, 0);
     }
 
-    /// Multiple rows for the same (package, version) are all deleted at once.
+    /// `delete_approval` with a version removes exactly that `(package, version)`
+    /// row and leaves other versions of the package intact. (The `(package,
+    /// version)` UNIQUE index means at most one row can match.)
     #[tokio::test]
     #[serial]
-    async fn test_delete_approval_removes_multiple_rows() {
+    async fn test_delete_approval_removes_exact_version() {
         let boot: BootResult = boot_test::<App>().await.expect("boot failed");
         let db = &boot.app_context.db;
 
         crate::models::package_approvals::insert(db, "urllib3", "1.26.0", "alice", None)
             .await
-            .expect("first insert failed");
-        crate::models::package_approvals::insert(db, "urllib3", "1.26.0", "bob", Some("re-review"))
+            .expect("insert v1 failed");
+        crate::models::package_approvals::insert(db, "urllib3", "2.0.0", "bob", Some("re-review"))
             .await
-            .expect("second insert failed");
+            .expect("insert v2 failed");
 
         let deleted = delete_approval(db, "urllib3", Some("1.26.0"))
             .await
             .expect("delete failed");
+        assert_eq!(deleted, 1, "only the targeted version is removed");
 
-        assert_eq!(deleted, 2);
+        let remaining = package_approvals::Entity::find()
+            .filter(package_approvals::Column::Package.eq("urllib3"))
+            .count(db)
+            .await
+            .expect("count failed");
+        assert_eq!(remaining, 1, "the other version stays");
     }
 
     // -- integration test: run() --------------------------------------------

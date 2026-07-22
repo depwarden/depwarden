@@ -1,4 +1,6 @@
 pub use crate::models::_entities::package_versions::*;
+use std::collections::HashMap;
+
 use sea_orm::{ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter};
 
 /// Insert a new `package_versions` row.
@@ -31,6 +33,40 @@ pub async fn find_by_package_version(
         .filter(Column::Version.eq(version))
         .one(db)
         .await
+}
+
+/// Batch-resolve upload times for many `versions` of `package` in a single query.
+///
+/// Returns a map from version string to its `uploaded_at` timestamp, containing
+/// only the versions that were found — callers should treat any version absent
+/// from the returned map as "unknown" (same semantics as a `None` result from
+/// [`find_by_package_version`] for that version).
+///
+/// An empty `versions` slice short-circuits to an empty map without touching
+/// the database.
+// Concrete `HashMap<_, _>` return type is the simplest shape for callers
+// (`filter.rs`, `list_pending.rs`) that just need lookups; genericizing over
+// the hasher would add noise for no benefit here.
+#[allow(clippy::implicit_hasher)]
+pub async fn find_upload_times(
+    db: &sea_orm::DatabaseConnection,
+    package: &str,
+    versions: &[String],
+) -> Result<HashMap<String, chrono::NaiveDateTime>, sea_orm::DbErr> {
+    if versions.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let rows = Entity::find()
+        .filter(Column::Package.eq(package))
+        .filter(Column::Version.is_in(versions.iter().cloned()))
+        .all(db)
+        .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|row| (row.version, row.uploaded_at))
+        .collect())
 }
 
 #[cfg(test)]
@@ -149,6 +185,81 @@ mod tests {
         assert!(
             model.created_at > epoch,
             "created_at should be set to the current time, not the epoch"
+        );
+    }
+
+    // -- find_upload_times ---------------------------------------------------
+
+    /// `find_upload_times` returns only the subset of requested versions that
+    /// exist, resolved in a single query, and leaves out both the version that
+    /// was never inserted and the version that belongs to a different package.
+    #[tokio::test]
+    #[serial]
+    async fn test_find_upload_times_returns_found_subset() {
+        let boot: BootResult = boot_test::<App>().await.expect("boot failed");
+        let db = &boot.app_context.db;
+
+        let t1 = chrono::NaiveDateTime::parse_from_str("2024-01-01 00:00:00", "%Y-%m-%d %H:%M:%S")
+            .unwrap();
+        let t2 = chrono::NaiveDateTime::parse_from_str("2024-02-02 00:00:00", "%Y-%m-%d %H:%M:%S")
+            .unwrap();
+
+        insert(db, "django", "4.2.0", t1)
+            .await
+            .expect("insert failed");
+        insert(db, "django", "5.0.0", t2)
+            .await
+            .expect("insert failed");
+        // Different package — must never show up in the result even though the
+        // version string is requested below.
+        insert(db, "flask", "4.2.0", t1)
+            .await
+            .expect("insert failed");
+
+        let versions = vec![
+            "4.2.0".to_string(),
+            "5.0.0".to_string(),
+            "999.0.0".to_string(), // never inserted for django
+        ];
+
+        let found = find_upload_times(db, "django", &versions)
+            .await
+            .expect("query failed");
+
+        assert_eq!(found.len(), 2, "only the two existing django versions");
+        assert_eq!(found.get("4.2.0"), Some(&t1));
+        assert_eq!(found.get("5.0.0"), Some(&t2));
+        assert!(!found.contains_key("999.0.0"));
+    }
+
+    /// An empty `versions` slice returns an empty map without querying the DB.
+    #[tokio::test]
+    #[serial]
+    async fn test_find_upload_times_empty_input_returns_empty_map() {
+        let boot: BootResult = boot_test::<App>().await.expect("boot failed");
+        let db = &boot.app_context.db;
+
+        let found = find_upload_times(db, "anypkg", &[])
+            .await
+            .expect("query failed");
+
+        assert!(found.is_empty());
+    }
+
+    /// `find_upload_times` propagates a DB error (bare `SQLite` with no schema).
+    #[tokio::test]
+    async fn test_find_upload_times_propagates_db_error() {
+        // No migrations run → "no such table: package_versions" → DbErr.
+        let db = sea_orm::Database::connect("sqlite::memory:")
+            .await
+            .expect("in-memory SQLite failed");
+
+        let versions = vec!["1.0.0".to_string()];
+        let result = find_upload_times(&db, "pkg", &versions).await;
+
+        assert!(
+            result.is_err(),
+            "DB error must propagate from find_upload_times"
         );
     }
 }

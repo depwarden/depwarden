@@ -4,6 +4,8 @@
 //! ```text
 //! cargo loco task list_pending
 //! ```
+use std::collections::{HashMap, HashSet};
+
 use async_trait::async_trait;
 use chrono::NaiveDateTime;
 use loco_rs::{
@@ -11,11 +13,11 @@ use loco_rs::{
     task::{self, TaskInfo},
     Error, Result,
 };
-use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder};
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 
 use crate::{
     config::Settings,
-    models::_entities::{package_approvals, package_versions},
+    models::{_entities::package_versions, package_approvals},
 };
 
 pub struct ListPending;
@@ -61,25 +63,42 @@ pub async fn pending_versions(
         .all(db)
         .await?;
 
+    // Batch-check manual approvals: group the pending rows by package, then
+    // issue one `find_approved` query per distinct package instead of one
+    // query per pending row (N+1).
+    let mut versions_by_package: HashMap<String, Vec<String>> = HashMap::new();
+    for pv in &versions {
+        versions_by_package
+            .entry(pv.package.clone())
+            .or_default()
+            .push(pv.version.clone());
+    }
+
+    let mut approved_by_package: HashMap<String, HashSet<String>> =
+        HashMap::with_capacity(versions_by_package.len());
+    for (package, pkg_versions) in &versions_by_package {
+        let approved = package_approvals::find_approved(db, package, pkg_versions).await?;
+        approved_by_package.insert(package.clone(), approved);
+    }
+
     let mut rows = Vec::with_capacity(versions.len());
     for pv in versions {
         let deadline = pv.uploaded_at + chrono::Duration::days(i64::from(delay_days));
         #[allow(clippy::cast_precision_loss)]
         let days_remaining = (deadline - now).num_seconds() as f64 / 86_400.0;
 
-        // Check whether a manual approval exists for this exact version.
-        let approved_count = package_approvals::Entity::find()
-            .filter(package_approvals::Column::Package.eq(&pv.package))
-            .filter(package_approvals::Column::Version.eq(&pv.version))
-            .count(db)
-            .await?;
+        // Look up whether a manual approval exists for this exact version,
+        // matched in memory against the batch-loaded approvals.
+        let approved = approved_by_package
+            .get(&pv.package)
+            .is_some_and(|set| set.contains(&pv.version));
 
         rows.push(PendingRow {
             package: pv.package,
             version: pv.version,
             uploaded_at: pv.uploaded_at,
             days_remaining,
-            approved: approved_count > 0,
+            approved,
         });
     }
 
@@ -304,6 +323,48 @@ mod tests {
         );
     }
 
+    /// Multiple distinct packages among the pending rows must each get their
+    /// own batched approval lookup (D4): an approval for one package's
+    /// version must not leak into a *different* package that happens to
+    /// share the same version string, and the per-package grouping loop must
+    /// run once for every distinct package present.
+    #[tokio::test]
+    #[serial]
+    async fn test_pending_versions_batches_approvals_across_multiple_packages() {
+        let boot: BootResult = boot_test::<App>().await.expect("boot failed");
+        let db = &boot.app_context.db;
+
+        // Two distinct packages, sharing the same version string.
+        crate::models::package_versions::insert(db, "batch-pkg-a", "1.0.0", hours_ago(1))
+            .await
+            .expect("seed a failed");
+        crate::models::package_versions::insert(db, "batch-pkg-b", "1.0.0", hours_ago(1))
+            .await
+            .expect("seed b failed");
+
+        // Approve only "batch-pkg-a"'s "1.0.0" — must not leak to "batch-pkg-b".
+        crate::models::package_approvals::insert(db, "batch-pkg-a", "1.0.0", "alice", None)
+            .await
+            .expect("seed approval failed");
+
+        let rows = pending_versions(db, 7).await.expect("query failed");
+
+        let row_a = rows
+            .iter()
+            .find(|r| r.package == "batch-pkg-a" && r.version == "1.0.0")
+            .expect("batch-pkg-a must be in pending list");
+        let row_b = rows
+            .iter()
+            .find(|r| r.package == "batch-pkg-b" && r.version == "1.0.0")
+            .expect("batch-pkg-b must be in pending list");
+
+        assert!(row_a.approved, "batch-pkg-a's approval must apply");
+        assert!(
+            !row_b.approved,
+            "batch-pkg-a's approval must not leak into batch-pkg-b"
+        );
+    }
+
     /// `days_remaining` is positive for a version still inside the window and
     /// correctly reflects the elapsed upload time.
     #[tokio::test]
@@ -428,8 +489,8 @@ mod tests {
         );
     }
 
-    /// `pending_versions` propagates a DB error (bare `SQLite` with no schema).
-    /// Exercises the `?` error arm on line 62 (versions query).
+    /// `pending_versions` propagates a DB error (bare `SQLite` with no schema)
+    /// from the initial `package_versions` query.
     #[tokio::test]
     async fn test_pending_versions_propagates_db_error() {
         // No migrations run → "no such table: package_versions" → DbErr.
@@ -444,10 +505,11 @@ mod tests {
         );
     }
 
-    /// `pending_versions` propagates a DB error from the approvals count query
-    /// (line 75 `?`).  Uses a partial-schema DB: `package_versions` exists and
-    /// has a recent row (so the loop is entered), but `package_approvals` is
-    /// missing (→ "no such table" when counting approvals).
+    /// `pending_versions` propagates a DB error from the batched
+    /// `find_approved` call. Uses a partial-schema DB: `package_versions`
+    /// exists and has a recent row (so the per-package approvals loop is
+    /// entered), but `package_approvals` is missing (→ "no such table" when
+    /// looking up approvals).
     #[tokio::test]
     async fn test_pending_versions_propagates_approvals_db_error() {
         use sea_orm::ConnectionTrait;
@@ -486,7 +548,7 @@ mod tests {
         );
     }
 
-    /// `run()` propagates a DB error from `pending_versions` (line 119 `map_err` closure).
+    /// `run()` propagates a DB error from `pending_versions` (the `map_err` closure).
     /// Override delay-days via CLI arg so the DB is actually queried.
     #[tokio::test]
     #[serial]
@@ -509,7 +571,7 @@ mod tests {
         );
     }
 
-    /// `run()` returns an error when `Settings::from_json` fails (line 109 `map_err` closure).
+    /// `run()` returns an error when `Settings::from_json` fails (the `map_err` closure).
     /// Achieved by setting `config.settings` to a JSON value with a wrong type.
     #[tokio::test]
     #[serial]

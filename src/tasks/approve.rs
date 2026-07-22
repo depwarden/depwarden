@@ -63,26 +63,40 @@ impl task::Task for Approve {
 
         let db = &app_context.db;
 
-        if already_approved(db, package, version)
-            .await
-            .map_err(|e| Error::Message(format!("db error checking existing approval: {e}")))?
-        {
-            println!("Already approved: {package}=={version} — nothing to do.");
-            return Ok(());
-        }
-
-        crate::models::package_approvals::insert(
+        // Attempt the insert directly and let the `(package, version)` unique
+        // index be the single source of truth for "already approved": a
+        // unique-constraint violation means another approval already exists
+        // for this exact version, so re-approving it is a clean, idempotent
+        // no-op. This avoids the race window inherent in a separate
+        // check-then-insert (two concurrent `approve` runs could both pass a
+        // pre-insert existence check before either has written its row).
+        let insert_result = crate::models::package_approvals::insert(
             db,
             package,
             version,
             by,
             note.map(String::as_str),
         )
-        .await
-        .map_err(|e| Error::Message(format!("failed to insert approval: {e}")))?;
+        .await;
 
-        println!("Approved: {package}=={version} (by {by})");
-        Ok(())
+        match insert_result {
+            Ok(_) => {
+                println!("Approved: {package}=={version} (by {by})");
+                Ok(())
+            }
+            Err(err) => {
+                let is_duplicate = matches!(
+                    err.sql_err(),
+                    Some(sea_orm::SqlErr::UniqueConstraintViolation(_))
+                );
+                if is_duplicate {
+                    println!("Already approved: {package}=={version} — nothing to do.");
+                    Ok(())
+                } else {
+                    Err(Error::Message(format!("failed to insert approval: {err}")))
+                }
+            }
+        }
     }
 }
 
@@ -295,11 +309,13 @@ mod tests {
         );
     }
 
-    /// `run()` propagates a DB error from `insert()` (line 76 `map_err` closure).
+    /// `run()` propagates a DB error from the atomic `insert()` attempt when
+    /// the failure is a genuine (non-unique-constraint) error.
     ///
-    /// We create a `SQLite` DB where `package_approvals` exists (so `already_approved`
-    /// returns `false`) but a BEFORE INSERT trigger raises an error so that the
-    /// `insert(db, ...)` call on line 74 fails.
+    /// We create a `SQLite` DB where `package_approvals` exists, but a BEFORE
+    /// INSERT trigger raises a non-constraint `RAISE(ABORT, ...)` error so the
+    /// insert fails for a reason `sql_err()` does not classify as a unique
+    /// violation, and the error must propagate rather than be swallowed.
     #[tokio::test]
     #[serial]
     async fn test_run_propagates_db_error_from_insert() {
@@ -353,7 +369,7 @@ mod tests {
         let result = Approve.run(&ctx, &vars).await;
         assert!(
             result.is_err(),
-            "DB error from insert must propagate through run() (line 76)"
+            "non-unique-constraint DB error from insert must propagate through run()"
         );
         let err_msg = result.unwrap_err().to_string();
         assert!(
@@ -362,11 +378,14 @@ mod tests {
         );
     }
 
-    /// `run()` propagates a DB error from `already_approved` (line 68 `map_err` closure).
-    /// Uses a booted `AppContext` with the DB replaced by a bare schema-less `SQLite`.
+    /// `run()` propagates a non-conflict DB error from the atomic insert
+    /// attempt when the table doesn't even exist (bare schema-less `SQLite`).
+    /// This is not a unique-constraint violation, so `sql_err()` returns
+    /// `None` and the error must propagate rather than be treated as an
+    /// idempotent no-op.
     #[tokio::test]
     #[serial]
-    async fn test_run_propagates_db_error_from_already_approved() {
+    async fn test_run_propagates_db_error_from_insert_on_missing_table() {
         let boot: BootResult = boot_test::<App>().await.expect("boot failed");
         let mut ctx = boot.app_context.clone();
         // Replace with bare in-memory SQLite (no schema).
@@ -383,7 +402,46 @@ mod tests {
         let result = Approve.run(&ctx, &vars).await;
         assert!(
             result.is_err(),
-            "DB error from already_approved must propagate through run()"
+            "DB error from the atomic insert attempt must propagate through run()"
+        );
+    }
+
+    /// The unique-constraint-violation branch of `run()`'s atomic insert is
+    /// reached directly: approving the same `(package, version)` twice must
+    /// not error and must not create a duplicate row — this exercises the
+    /// `sql_err()`-guarded match arm specifically (as opposed to
+    /// `test_run_is_idempotent`, which only asserts the end-to-end outcome).
+    #[tokio::test]
+    #[serial]
+    async fn test_run_conflict_branch_is_idempotent_no_op() {
+        let boot: BootResult = boot_test::<App>().await.expect("boot failed");
+        let ctx = &boot.app_context;
+
+        crate::models::package_approvals::insert(&ctx.db, "conflict-pkg", "1.0.0", "alice", None)
+            .await
+            .expect("seed insert failed");
+
+        let vars = task::Vars::from_cli_args(vec![
+            ("package".to_string(), "conflict-pkg".to_string()),
+            ("version".to_string(), "1.0.0".to_string()),
+            ("by".to_string(), "bob".to_string()),
+        ]);
+
+        let result = Approve.run(ctx, &vars).await;
+        assert!(
+            result.is_ok(),
+            "re-approving the same (package, version) must be a clean no-op, not an error"
+        );
+
+        let count = package_approvals::Entity::find()
+            .filter(package_approvals::Column::Package.eq("conflict-pkg"))
+            .filter(package_approvals::Column::Version.eq("1.0.0"))
+            .count(&ctx.db)
+            .await
+            .expect("count query failed");
+        assert_eq!(
+            count, 1,
+            "conflicting insert must not create a duplicate row"
         );
     }
 }

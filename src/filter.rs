@@ -71,37 +71,102 @@ pub async fn filter_index(
             unique_versions.insert(v);
         }
     }
+    let unique_versions: Vec<String> = unique_versions.into_iter().collect();
 
-    // 2. For each version, try to find its upload time in the DB.
-    //    Collect the ones that are missing so we can do a single upstream fetch.
-    let mut upload_times: HashMap<String, chrono::NaiveDateTime> = HashMap::new();
-    let mut missing_versions: HashSet<String> = HashSet::new();
+    // 2. Resolve approval for every unique version in one shared pass (batch
+    //    DB round-trips + at most one upstream fetch).
+    let version_approved =
+        resolve_approved(db, pypi_client, config, package, &unique_versions).await?;
 
-    for version in &unique_versions {
-        match package_versions::find_by_package_version(db, package, version).await? {
-            Some(row) => {
-                upload_times.insert(version.clone(), row.uploaded_at);
-            }
-            None => {
-                missing_versions.insert(version.clone());
-            }
-        }
+    // 3. Build filtered index — keep files whose version is approved or
+    //    whose version cannot be parsed at all.
+    let files = index
+        .files
+        .into_iter()
+        .filter(|f| {
+            SimpleIndex::version_from_filename(&f.filename)
+                .as_ref()
+                .is_none_or(|v| *version_approved.get(v).unwrap_or(&false))
+        })
+        .collect();
+
+    Ok(SimpleIndex { files })
+}
+
+// ---------------------------------------------------------------------------
+// resolve_approved — shared approval-decision pipeline
+// ---------------------------------------------------------------------------
+
+/// Resolve the approval decision for every version in `versions`, for
+/// `package`, in one pass.  This is the single implementation of the approval
+/// pipeline shared by [`filter_index`] and [`approved_versions`] so the two
+/// can never drift.
+///
+/// Pipeline:
+///
+/// 1. Batch-resolve cached upload times from `package_versions` (one query
+///    for every unique version).
+/// 2. For versions still missing an upload time, perform **one** upstream
+///    fetch of the package's full release history. Only the versions that
+///    were actually missing from the DB are inserted (avoids re-inserting
+///    already-cached versions and avoids writing unrelated release history);
+///    the in-memory upload-time map is populated from the *entire* fetched
+///    result (so a version fetched incidentally, but not requested, is
+///    simply ignored later; a version we *did* ask about but that came back
+///    with a fresher timestamp than a stale cache entry is still resolved
+///    correctly). If the fetch fails, the error is logged (not propagated)
+///    and any version still missing an upload time stays **not approved**
+///    (safe default).
+/// 3. Batch-load manual approvals from `package_approvals` (one query for
+///    every unique version). Approvals are exact-version only — there is no
+///    package-wide (blanket) approval.
+/// 4. A version is approved iff it has a manual approval row, **or** its
+///    upload time is old enough to have cleared `config.delay_days`.
+// Concrete `HashMap<_, _>` return type mirrors the model-layer batch helpers
+// (`find_upload_times`, `find_approved`); genericizing over the hasher would
+// add noise for no benefit here.
+#[allow(clippy::implicit_hasher)]
+async fn resolve_approved(
+    db: &DatabaseConnection,
+    client: &reqwest::Client,
+    config: &ProxyConfig,
+    package: &str,
+    versions: &[String],
+) -> Result<HashMap<String, bool>, FilterError> {
+    if versions.is_empty() {
+        return Ok(HashMap::new());
     }
 
-    // 3. If any versions are missing, fetch all upload times from upstream
-    //    and store them.  On failure we warn and continue: versions whose
-    //    upload time remains unknown will be treated as not-yet-approved, but
-    //    versions that already have a manual approval or a cached upload time
-    //    are still served correctly.
-    if !missing_versions.is_empty() {
-        match pypi::fetch_upload_times(pypi_client, &config.upstream_url, package).await {
+    // Dedupe so the DB round-trips and upstream fetch decision operate on the
+    // minimal unique set, regardless of duplicates in the caller's slice.
+    let unique_set: HashSet<String> = versions.iter().cloned().collect();
+    let unique_versions: Vec<String> = unique_set.into_iter().collect();
+
+    // 1. Batch-resolve upload times already cached in the DB.
+    let mut upload_times =
+        package_versions::find_upload_times(db, package, &unique_versions).await?;
+
+    // 2. Determine which versions are still missing an upload time and, if
+    //    any, do a single upstream fetch for the whole package.
+    let missing: HashSet<&str> = unique_versions
+        .iter()
+        .filter(|v| !upload_times.contains_key(v.as_str()))
+        .map(String::as_str)
+        .collect();
+
+    if !missing.is_empty() {
+        match pypi::fetch_upload_times(client, &config.upstream_url, package).await {
             Ok(fetched) => {
                 for (version, dt) in &fetched {
                     let naive = dt.naive_utc();
-                    // Store in DB; ignore conflicts (another request may have raced us).
-                    let _ = package_versions::insert(db, package, version, naive).await;
-                    // Also populate our local map for this request.
+                    // Populate the in-memory map from the full fetched result.
                     upload_times.insert(version.clone(), naive);
+                    // Only persist versions that were actually missing from
+                    // the DB — do not re-insert (or write unrelated) history.
+                    if missing.contains(version.as_str()) {
+                        // Best-effort persist; ignore unique-constraint races.
+                        let _ = package_versions::insert(db, package, version, naive).await;
+                    }
                 }
             }
             Err(err) => {
@@ -117,42 +182,23 @@ pub async fn filter_index(
         }
     }
 
-    // 4. Load all manual approvals for this package (one DB round-trip).
-    let approvals = package_approvals::find_by_package(db, package).await?;
+    // 3. Batch-load manual approvals for this package (one query).
+    let approved_set = package_approvals::find_approved(db, package, &unique_versions).await?;
 
-    // Build a set of explicitly approved specific versions.
-    let approved_versions: HashSet<String> = approvals.iter().map(|a| a.version.clone()).collect();
-
-    // 5. Decide approval for each unique version.
+    // 4. Apply the approval rules.
     let now = Utc::now().naive_utc();
     let delay = chrono::Duration::days(i64::from(config.delay_days));
 
-    let mut version_approved: HashMap<String, bool> = HashMap::new();
-    for version in &unique_versions {
-        let approved = if approved_versions.contains(version) {
-            true
-        } else if let Some(&uploaded_at) = upload_times.get(version) {
-            uploaded_at + delay <= now
-        } else {
-            // Upload time still unknown after the fetch attempt — block safely.
-            false
-        };
-        version_approved.insert(version.clone(), approved);
+    let mut result = HashMap::with_capacity(versions.len());
+    for version in versions {
+        let approved = approved_set.contains(version)
+            || upload_times
+                .get(version)
+                .is_some_and(|&uploaded_at| uploaded_at + delay <= now);
+        result.insert(version.clone(), approved);
     }
 
-    // 6. Build filtered index — keep files whose version is approved or
-    //    whose version cannot be parsed at all.
-    let files = index
-        .files
-        .into_iter()
-        .filter(|f| {
-            SimpleIndex::version_from_filename(&f.filename)
-                .as_ref()
-                .is_none_or(|v| *version_approved.get(v).unwrap_or(&false))
-        })
-        .collect();
-
-    Ok(SimpleIndex { files })
+    Ok(result)
 }
 
 // ---------------------------------------------------------------------------
@@ -181,71 +227,14 @@ pub async fn approved_versions(
     package: &str,
     versions: &[&str],
 ) -> Result<Vec<String>, FilterError> {
-    if versions.is_empty() {
-        return Ok(Vec::new());
-    }
+    let owned_versions: Vec<String> = versions.iter().map(|v| (*v).to_owned()).collect();
+    let approved = resolve_approved(db, client, config, package, &owned_versions).await?;
 
-    // -- Step 1: resolve upload times from DB ---------------------------------
-    let mut upload_times: HashMap<String, chrono::NaiveDateTime> = HashMap::new();
-    let mut missing: Vec<&str> = Vec::new();
-
-    for &ver in versions {
-        match package_versions::find_by_package_version(db, package, ver).await? {
-            Some(row) => {
-                upload_times.insert(ver.to_owned(), row.uploaded_at);
-            }
-            None => {
-                missing.push(ver);
-            }
-        }
-    }
-
-    // -- Step 2: lazy-fetch unknown versions from upstream --------------------
-    if !missing.is_empty() {
-        match pypi::fetch_upload_times(client, &config.upstream_url, package).await {
-            Ok(remote_times) => {
-                for ver in &missing {
-                    if let Some(&remote_dt) = remote_times.get(*ver) {
-                        let naive = remote_dt.naive_utc();
-                        // Best-effort persist; ignore unique-constraint races.
-                        let _ = package_versions::insert(db, package, ver, naive).await;
-                        upload_times.insert((*ver).to_owned(), naive);
-                    }
-                }
-            }
-            Err(err) => {
-                // Safe default: unknown versions stay absent -> not approved.
-                tracing::warn!(
-                    package,
-                    error = %err,
-                    "fetch_upload_times failed; unknown versions treated as not approved"
-                );
-            }
-        }
-    }
-
-    // -- Step 3: load manual approvals ----------------------------------------
-    let approvals = package_approvals::find_by_package(db, package).await?;
-
-    let version_approved: HashSet<&str> = approvals.iter().map(|a| a.version.as_str()).collect();
-
-    // -- Step 4: apply rules --------------------------------------------------
-    let cutoff = Utc::now().naive_utc() - chrono::Duration::days(i64::from(config.delay_days));
-
-    let result = versions
+    Ok(versions
         .iter()
-        .filter(|&&ver| {
-            if version_approved.contains(ver) {
-                return true;
-            }
-            upload_times
-                .get(ver)
-                .is_some_and(|&uploaded_at| uploaded_at <= cutoff)
-        })
+        .filter(|&&ver| *approved.get(ver).unwrap_or(&false))
         .map(|&ver| ver.to_owned())
-        .collect();
-
-    Ok(result)
+        .collect())
 }
 
 // ---------------------------------------------------------------------------
@@ -707,6 +696,107 @@ mod tests {
         );
     }
 
+    // ── test_lazy_fetch_only_inserts_missing_versions (D2) ────────────────────
+
+    /// When some requested versions are already cached and others are
+    /// missing, the single upstream fetch (triggered by the missing ones)
+    /// must only *insert* rows for the versions that were actually missing
+    /// from the DB — not for the one that was already cached — even though
+    /// the upstream response contains the package's full release history
+    /// (which incidentally includes the already-cached version too). The
+    /// in-memory approval decision is still based on the *full* fetched
+    /// result, so a stale cache entry is naturally refreshed for the current
+    /// request without a redundant DB write.
+    #[tokio::test]
+    #[serial]
+    async fn test_lazy_fetch_only_inserts_missing_versions() {
+        let boot = boot_test::<App>().await.expect("boot failed");
+        let db = &boot.app_context.db;
+
+        // "1.0.0" is cached as uploaded 20 days ago (approved under a 7-day delay).
+        let original_cached = days_ago(20);
+        package_versions::insert(db, "d2-pkg", "1.0.0", original_cached)
+            .await
+            .expect("seed cached version failed");
+
+        // "2.0.0" is NOT cached — this triggers the upstream fetch.
+        let mut server = mockito::Server::new_async().await;
+        // Upstream's full release history reports BOTH versions: "1.0.0" with
+        // a *fresh* (1-day-old) timestamp that would flip its approval, and
+        // "2.0.0" with a 10-day-old timestamp (old enough to clear a 7-day delay).
+        let one_day_ago = (Utc::now() - chrono::Duration::days(1))
+            .format("%Y-%m-%dT%H:%M:%S%.6fZ")
+            .to_string();
+        let ten_days_ago = (Utc::now() - chrono::Duration::days(10))
+            .format("%Y-%m-%dT%H:%M:%S%.6fZ")
+            .to_string();
+        let body = format!(
+            r#"{{
+  "info": {{"name": "d2-pkg"}},
+  "releases": {{
+    "1.0.0": [{{"upload_time_iso_8601": "{one_day_ago}"}}],
+    "2.0.0": [{{"upload_time_iso_8601": "{ten_days_ago}"}}]
+  }}
+}}"#
+        );
+        let mock = server
+            .mock("GET", "/pypi/d2-pkg/json")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(body)
+            .create_async()
+            .await;
+
+        let config = ProxyConfig {
+            delay_days: 7,
+            upstream_url: server.url(),
+        };
+        let index = make_index(&["d2-pkg-1.0.0.tar.gz", "d2-pkg-2.0.0.tar.gz"]);
+        let client = reqwest::Client::new();
+
+        let result = filter_index(index, "d2-pkg", &config, db, &client)
+            .await
+            .expect("filter failed");
+
+        mock.assert_async().await;
+
+        // "1.0.0"'s in-memory approval now reflects the *fresh* fetched
+        // timestamp (1 day old), so it is blocked despite the stale 20-day-old
+        // cache entry; "2.0.0" is approved via the newly fetched, 10-day-old
+        // timestamp.
+        assert_eq!(
+            result.files.len(),
+            1,
+            "only the truly-old version (2.0.0) should be approved"
+        );
+        assert!(result.files[0].filename.contains("2.0.0"));
+
+        // The DB row for the already-cached "1.0.0" must remain untouched —
+        // the fetch must not have (re-)inserted it. Compare with a tolerance
+        // rather than exact equality to avoid depending on sub-second
+        // round-trip precision through SQLite storage.
+        let row = package_versions::find_by_package_version(db, "d2-pkg", "1.0.0")
+            .await
+            .expect("query failed")
+            .expect("row must still exist");
+        let drift = (row.uploaded_at - original_cached).num_seconds().abs();
+        assert!(
+            drift < 5,
+            "cached version's DB row must not be re-inserted/overwritten \
+             (drift: {drift}s, stored: {:?}, original: {original_cached:?})",
+            row.uploaded_at
+        );
+
+        // The truly-missing "2.0.0" must now be persisted with the fetched value.
+        let new_row = package_versions::find_by_package_version(db, "d2-pkg", "2.0.0")
+            .await
+            .expect("query failed");
+        assert!(
+            new_row.is_some(),
+            "missing version must be persisted after the lazy fetch"
+        );
+    }
+
     // ========================================================================
     // Tests for approved_versions
     // ========================================================================
@@ -1014,6 +1104,91 @@ mod tests {
         assert!(result.is_empty());
     }
 
+    // -- lazy_fetch_only_inserts_missing_versions (D2, shared-helper coverage) --
+
+    /// Mirrors `test_lazy_fetch_only_inserts_missing_versions` for the
+    /// `approved_versions` entry point, confirming the shared `resolve_approved`
+    /// helper behaves identically for both callers: a cached version's DB row
+    /// is left untouched by the upstream fetch (only the truly-missing version
+    /// is inserted), while the in-memory approval decision for *all* requested
+    /// versions is based on the full fetched release history.
+    #[tokio::test]
+    #[serial]
+    async fn av_lazy_fetch_only_inserts_missing_versions() {
+        let boot = boot_test::<App>().await.expect("boot failed");
+        let db = &boot.app_context.db;
+        let client = reqwest::Client::new();
+
+        let original_cached = days_ago(20);
+        package_versions::insert(db, "av-d2-pkg", "1.0.0", original_cached)
+            .await
+            .expect("seed cached version failed");
+
+        let mut server = mockito::Server::new_async().await;
+        let one_day_ago = (Utc::now() - chrono::Duration::days(1))
+            .format("%Y-%m-%dT%H:%M:%S%.6fZ")
+            .to_string();
+        let ten_days_ago = (Utc::now() - chrono::Duration::days(10))
+            .format("%Y-%m-%dT%H:%M:%S%.6fZ")
+            .to_string();
+        let body = format!(
+            r#"{{
+  "info": {{"name": "av-d2-pkg"}},
+  "releases": {{
+    "1.0.0": [{{"upload_time_iso_8601": "{one_day_ago}"}}],
+    "2.0.0": [{{"upload_time_iso_8601": "{ten_days_ago}"}}]
+  }}
+}}"#
+        );
+        let mock = server
+            .mock("GET", "/pypi/av-d2-pkg/json")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(body)
+            .create_async()
+            .await;
+
+        let config = ProxyConfig {
+            delay_days: 7,
+            upstream_url: server.url(),
+        };
+
+        let result = approved_versions(db, &client, &config, "av-d2-pkg", &["1.0.0", "2.0.0"])
+            .await
+            .expect("filter failed");
+
+        mock.assert_async().await;
+
+        assert_eq!(
+            result,
+            vec!["2.0.0"],
+            "only the truly-old version should be approved; the stale cache \
+             entry is superseded by the fresh fetched timestamp"
+        );
+
+        let row = package_versions::find_by_package_version(db, "av-d2-pkg", "1.0.0")
+            .await
+            .expect("query failed")
+            .expect("row must still exist");
+        // Tolerance-based comparison to avoid depending on sub-second
+        // round-trip precision through SQLite storage.
+        let drift = (row.uploaded_at - original_cached).num_seconds().abs();
+        assert!(
+            drift < 5,
+            "cached version's DB row must not be re-inserted/overwritten \
+             (drift: {drift}s, stored: {:?}, original: {original_cached:?})",
+            row.uploaded_at
+        );
+
+        let new_row = package_versions::find_by_package_version(db, "av-d2-pkg", "2.0.0")
+            .await
+            .expect("query failed");
+        assert!(
+            new_row.is_some(),
+            "missing version must be persisted after the lazy fetch"
+        );
+    }
+
     // ── db_error_paths ────────────────────────────────────────────────────────
     //
     // The helpers below connect to a fresh in-memory SQLite database that has
@@ -1028,8 +1203,8 @@ mod tests {
             .expect("failed to open in-memory SQLite")
     }
 
-    /// `filter_index` propagates a DB error from `find_by_package_version`
-    /// (exercises the `?` error branch on line 81).
+    /// `filter_index` propagates a DB error from the batch
+    /// `package_versions::find_upload_times` call inside `resolve_approved`.
     #[tokio::test]
     async fn fi_db_error_on_find_by_package_version() {
         let db = bare_db().await;
@@ -1040,12 +1215,12 @@ mod tests {
         let result = filter_index(index, "requests", &config, &db, &client).await;
         assert!(
             result.is_err(),
-            "DB error from find_by_package_version must propagate"
+            "DB error from find_upload_times must propagate"
         );
     }
 
-    /// `approved_versions` propagates a DB error from `find_by_package_version`
-    /// (exercises the `?` error branch on line 193).
+    /// `approved_versions` propagates a DB error from the batch
+    /// `package_versions::find_upload_times` call inside `resolve_approved`.
     #[tokio::test]
     async fn av_db_error_on_find_by_package_version() {
         let db = bare_db().await;
@@ -1055,12 +1230,12 @@ mod tests {
         let result = approved_versions(&db, &client, &config, "mypkg", &["1.0.0"]).await;
         assert!(
             result.is_err(),
-            "DB error from find_by_package_version must propagate"
+            "DB error from find_upload_times must propagate"
         );
     }
 
     /// Create a bare `SQLite` DB with only the `package_versions` table and one
-    /// row, so `find_by_package_version` succeeds but `find_by_package`
+    /// row, so `find_upload_times` succeeds but `find_approved`
     /// (`package_approvals`) fails with "no such table".
     async fn db_with_versions_only() -> sea_orm::DatabaseConnection {
         use sea_orm::ConnectionTrait;
@@ -1082,14 +1257,14 @@ mod tests {
         db
     }
 
-    /// `filter_index` propagates a DB error from `find_by_package`
-    /// (exercises the `?` error branch on line 121).
+    /// `filter_index` propagates a DB error from `find_approved` inside
+    /// `resolve_approved`.
     ///
-    /// `find_by_package_version` must return `None` (no row), so the version
-    /// goes into `missing_versions` and an upstream fetch is attempted.
-    /// We make the upstream 503 so the fetch error is swallowed (warn only).
-    /// Then `find_by_package` is called — but `package_approvals` doesn't
-    /// exist in the bare DB, so it returns a `DbErr`.
+    /// `find_upload_times` returns an empty map (no row), so the version goes
+    /// into `missing` and an upstream fetch is attempted. We make the
+    /// upstream 503 so the fetch error is swallowed (warn only). Then
+    /// `find_approved` is called — but `package_approvals` doesn't exist in
+    /// the bare DB, so it returns a `DbErr`.
     #[tokio::test]
     async fn fi_db_error_on_find_by_package() {
         // DB has package_versions but NOT package_approvals.
@@ -1114,12 +1289,12 @@ mod tests {
         let result = filter_index(index, "mypkg", &config, &db, &client).await;
         assert!(
             result.is_err(),
-            "DB error from find_by_package must propagate"
+            "DB error from find_approved must propagate"
         );
     }
 
-    /// `approved_versions` propagates a DB error from `find_by_package`
-    /// (exercises the `?` error branch on line 228).
+    /// `approved_versions` propagates a DB error from `find_approved` inside
+    /// `resolve_approved`.
     #[tokio::test]
     async fn av_db_error_on_find_by_package() {
         // DB has package_versions but NOT package_approvals.
@@ -1143,14 +1318,14 @@ mod tests {
         let result = approved_versions(&db, &client, &config, "mypkg2", &["1.0.0"]).await;
         assert!(
             result.is_err(),
-            "DB error from find_by_package must propagate"
+            "DB error from find_approved must propagate"
         );
     }
 
-    /// Exercises line 208 (the `None` arm of `if let Some(&remote_dt)`):
-    /// a version is missing from the DB, the upstream fetch succeeds but does
-    /// NOT include that version in its response, so `remote_times.get(ver)`
-    /// returns `None` and the version stays absent from `upload_times`.
+    /// A version is missing from the DB, the upstream fetch succeeds but the
+    /// fetched release history does NOT include that version, so it stays
+    /// absent from `upload_times` in `resolve_approved` and the version is
+    /// not approved.
     #[tokio::test]
     #[serial]
     async fn av_version_missing_from_upstream_response() {
@@ -1192,10 +1367,10 @@ mod tests {
         );
     }
 
-    /// `approved_versions` propagates a DB error — exercises the `?` error
-    /// branch on line 193 (`find_by_package_version`) when the database has no
-    /// schema (bare in-memory `SQLite`).  This also acts as a regression guard
-    /// for the error-propagation path through `approved_versions`.
+    /// `approved_versions` propagates a DB error from `find_upload_times`
+    /// when the database has no schema (bare in-memory `SQLite`). This also
+    /// acts as a regression guard for the error-propagation path through
+    /// `approved_versions`.
     #[tokio::test]
     async fn av_db_error_on_find_by_package_bare() {
         let db = bare_db().await;
