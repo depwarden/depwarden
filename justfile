@@ -24,7 +24,7 @@ coverage:
 
 # Run all tests
 test:
-    cargo test
+    cargo test --workspace
 
 # Run a specific test by name filter
 test-filter FILTER:

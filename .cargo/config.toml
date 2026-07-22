@@ -1,6 +1,5 @@
 [alias]
 loco = "run --"
-loco-tool = "run --"
 
 # Run the compiler at lowered CPU priority so builds don't hog the machine.
 # Applies to every cargo build (just, editor, direct, CI). `nice` is invoked as
