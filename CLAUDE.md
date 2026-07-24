@@ -74,8 +74,7 @@ The Loco `Hooks` impl is where non-obvious wiring lives:
   `reqwest::Client` into `ctx.shared_store`; controllers pull them via `SharedStore<T>` extractors.
 - **`before_routes`** registers the proxy routes (`/simple/` and `/simple/{package}/`) **directly on the
   Axum router** rather than through Loco's `AppRoutes`. This is deliberate: Loco's route normalizer strips
-  trailing slashes, which PyPI clients require. The `routes()` fn in `simple.rs` (with `//` double-slash
-  paths) is a vestige exercised only by a unit test — the live routes come from `before_routes`.
+  trailing slashes, which PyPI clients require.
 - **`register_tasks`** registers the three management tasks.
 
 ## Data model (`migration/`, `src/models/`)

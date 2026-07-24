@@ -37,16 +37,6 @@ use crate::{
 pub struct HttpClient(pub reqwest::Client);
 
 // ---------------------------------------------------------------------------
-// Route registration
-// ---------------------------------------------------------------------------
-
-pub fn routes() -> Routes {
-    Routes::new()
-        .add("/simple//", get(root_index))
-        .add("/simple/{package}//", get(package_index))
-}
-
-// ---------------------------------------------------------------------------
 // GET /simple/
 // ---------------------------------------------------------------------------
 
@@ -999,20 +989,6 @@ mod tests {
         assert!(
             !body.contains("pkg&amp;name-2.0.tar.gz\" data-yanked"),
             "non-yanked file must not have data-yanked: {body}"
-        );
-    }
-
-    // ── test_routes_returns_handlers ─────────────────────────────────────────
-
-    /// Directly call `routes()` to verify it is exercised and returns two
-    /// handlers (the root-index route and the package-index route).
-    #[test]
-    fn test_routes_returns_handlers() {
-        let r = routes();
-        assert_eq!(
-            r.handlers.len(),
-            2,
-            "routes() must register exactly 2 handlers"
         );
     }
 
