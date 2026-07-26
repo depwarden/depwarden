@@ -103,7 +103,8 @@ overridable via env vars (Loco's `LOCO_` convention).
 
 ## Conventions
 
-- **Never bypass the git hooks.** Do not pass `--no-verify` or `-n` to `git commit` / `git push` —
+- **Never bypass the git hooks.** Do not pass `--no-verify` to `git commit` / `git push`, nor `-n` to
+  `git commit` (for `commit`, `-n` *is* `--no-verify`; note `git push -n` means `--dry-run`, not a bypass) —
   it skips the prek hooks (fmt, clippy, tests, coverage, secret scan) that gate every commit.
   Repo-specific git hooks under `.claude/hooks/` (if present) may also block `--no-verify` usage.
   Legit long flags (`--amend`, `--no-edit`) and flag-like text inside a commit message are all ignored.
