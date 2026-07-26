@@ -4,7 +4,11 @@
     "codescene": {
       "type": "local",
       "command": ["cs-mcp"],
-      "enabled": true
+      "enabled": true,
+      "environment": {
+        "CS_ACCESS_TOKEN": "{env:CS_ACCESS_TOKEN}",
+        "CS_DEFAULT_PROJECT_ID": "82470"
+      }
     }
   }
 }

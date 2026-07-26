@@ -128,5 +128,5 @@ overridable via env vars (Loco's `LOCO_` convention).
 ## Code Health
 
 CodeScene MCP tools are available for AI-assisted maintainability analysis. See
-`docs/CODESCENE-AGENTS.md` for the standalone-license guidance (pre-commit safeguard, refactoring
-workflow, when to call Code Health tools).
+`docs/CODESCENE-AGENTS.md` for the CodeScene guidance (pre-commit safeguard, refactoring
+workflow, technical debt prioritization, when to call Code Health tools).

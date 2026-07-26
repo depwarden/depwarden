@@ -1,4 +1,4 @@
-# CodeScene — Agent Guidance (Standalone)
+# CodeScene — Agent Guidance (Full)
 
 ## Agent TL;DR
 
@@ -13,7 +13,7 @@
 
 ## Core Use Cases
 
-## 1️⃣ Safeguard All AI-Generated or Modified Code (Mandatory)
+### 1️⃣ Safeguard All AI-Generated or Modified Code (Mandatory)
 
 Two tools enforce Code Health at different scopes:
 
@@ -28,7 +28,7 @@ If either reports a regression:
 
 ---
 
-## 2️⃣ Guide Refactoring with Code Health
+### 2️⃣ Guide Refactoring with Code Health
 
 When refactoring or improving code:
 
@@ -43,12 +43,37 @@ This workflow works with MCP alone and is often enough to safely improve legacy 
 
 ---
 
+## Technical Debt & Prioritization
+
+When asked what to improve:
+
+- Use `list_technical_debt_hotspots`.
+- Use `list_technical_debt_goals`.
+- Use `code_health_score` to rank risk.
+- Optionally use `code_health_refactoring_business_case` to quantify ROI.
+
+Always produce:
+
+- The ranked list of hotspots.
+- Small, incremental refactor plans.
+- Business justification when relevant.
+
+---
+
+## Project Context
+
+- Select the correct project early using `select_project`.
+- Assume all subsequent tool calls operate within the active project.
+
+---
+
 ## Explanation & Education
 
 When users ask why Code Health matters:
 
 - Use `explain_code_health` for fundamentals.
 - Use `explain_code_health_productivity` for delivery, defect, and risk impact.
+- Tie explanations to actual project data when possible.
 
 ---
 
