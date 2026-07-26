@@ -108,6 +108,9 @@ overridable via env vars (Loco's `LOCO_` convention).
   it skips the prek hooks (fmt, clippy, tests, coverage, secret scan) that gate every commit.
   Repo-specific git hooks under `.claude/hooks/` (if present) may also block `--no-verify` usage.
   Legit long flags (`--amend`, `--no-edit`) and flag-like text inside a commit message are all ignored.
+- **Never `git push` unless explicitly asked.** Committing locally is fine, but pushing to the remote
+  (which updates the PR and shares work) requires an explicit request *each time* — approval to commit,
+  or to push an earlier batch, does not carry over to the next push.
 - **Lints are set in-source**, not via CLI flags: `src/lib.rs` has `#![deny(clippy::all/pedantic/nursery)]`
   with a few targeted `#![allow(...)]` (documented inline, mostly for axum's `#[debug_handler]` macro
   expansion). `Cargo.toml` sets `unsafe_code = "forbid"` workspace-wide. `clippy.toml` tunes thresholds.
