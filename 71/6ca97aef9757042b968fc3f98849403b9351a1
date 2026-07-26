@@ -1,0 +1,25 @@
+docs/CODESCENE-AGENTS.md
+  s_c245acc701bf31::t_a7521061f3e926 56
+  s_c245acc701bf31::t_c91886d6b40855 1,16,31,46-55,57-69,76
+.opencode/opencode.json
+  s_c245acc701bf31::t_d837e54db719e8 9-10
+  s_c245acc701bf31::t_e0d883abe5f896 7-8,11
+AGENTS.md
+  s_c245acc701bf31::t_e0b65808ff03c5 131-132
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "716ca97aef9757042b968fc3f98849403b9351a1",
+  "prompts": {},
+  "sessions": {
+    "s_c245acc701bf31": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_0627ca268ffeUf6xsS7xXZJFIM",
+        "model": "glm-5.2"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    }
+  }
+}
