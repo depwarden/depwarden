@@ -1,0 +1,92 @@
+clippy.toml
+  s_2e1a7e6a0617bb::t_4d56e9a46e9979 3-6
+justfile
+  s_2e1a7e6a0617bb::t_f3ee5746cbca89 58-67,71-73,78-95,97,99,101,103-107,109-132
+  s_70615a0d762838::t_39b8043c461c25 68-70
+  s_70615a0d762838::t_8196b0df8e9e22 108
+  s_70615a0d762838::t_75d267974f4b8e 74-77
+  s_70615a0d762838::t_e24c628dc1f05e 96,98,100,102
+.gitignore
+  s_2e1a7e6a0617bb::t_f3ee5746cbca89 10-11
+  s_c245acc701bf31::t_4eae1399999176 12
+docs/CODESCENE-AGENTS.md
+  s_c245acc701bf31::t_422d6a8483fcf2 61
+  s_c245acc701bf31::t_2265a654e0beea 46
+  s_c245acc701bf31::t_f927282fc8fbd0 55
+  s_c245acc701bf31::t_0da82533e3c443 14
+  s_c245acc701bf31::t_73d87a0523fd88 1-13,15-45,47-54,56-60
+.opencode/opencode.json
+  s_c245acc701bf31::t_422d6a8483fcf2 10
+  s_c245acc701bf31::t_f8f60f09541eb4 1-9
+tests/tasks_test.rs
+  s_6afea70d0fa134::t_b82e9117ba7eaf 1
+AGENTS.md
+  s_6afea70d0fa134::t_66d50632d4980b 114-115
+  s_c245acc701bf31::t_71ee3b4a125fc6 124-129
+.github/workflows/CI.yml
+  s_3890bcefb8baf5::t_07ba2b76f4ea29 66-67
+Cargo.toml
+  s_2e1a7e6a0617bb::t_b07fb37cba3647 14-18,21,23-24
+  s_6afea70d0fa134::t_85f04c78219305 26
+  s_59cece9dd13c4d::t_9f324b93a2f330 89-95
+  s_2e1a7e6a0617bb::t_7a6931ed2a29f0 19-20,22
+  s_c245acc701bf31::t_59db8234fe0eb9 25,27-28
+tests/helpers.rs
+  s_c245acc701bf31::t_b1e96bc029f121 1
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "4b58ffa91e3ff34f40e0c3467cb669e03c30db92",
+  "prompts": {},
+  "sessions": {
+    "s_2e1a7e6a0617bb": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_06a324104ffe3WStFKOBF96Zel",
+        "model": "MiniMax-M2.7"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    },
+    "s_3890bcefb8baf5": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_062ca24d7ffexbZHkEzL4aYMFP",
+        "model": "MiniMax-M2.7"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    },
+    "s_59cece9dd13c4d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "23b013fc-8846-46f7-8ca8-7a146aeae6e1",
+        "model": "claude-opus-4-8"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    },
+    "s_6afea70d0fa134": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_062ae2e55ffeslblglteVnAQqJ",
+        "model": "MiniMax-M2.7"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    },
+    "s_70615a0d762838": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6197ab49-23cb-42dc-bc94-3741fee27bd6",
+        "model": "claude-opus-4-8"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    },
+    "s_c245acc701bf31": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_0627ca268ffeUf6xsS7xXZJFIM",
+        "model": "glm-5.2"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    }
+  }
+}
