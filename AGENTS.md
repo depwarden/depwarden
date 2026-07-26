@@ -111,7 +111,8 @@ overridable via env vars (Loco's `LOCO_` convention).
 - **Lints are set in-source**, not via CLI flags: `src/lib.rs` has `#![deny(clippy::all/pedantic/nursery)]`
   with a few targeted `#![allow(...)]` (documented inline, mostly for axum's `#[debug_handler]` macro
   expansion). `Cargo.toml` sets `unsafe_code = "forbid"` workspace-wide. `clippy.toml` tunes thresholds.
-  New code is expected to pass the strict set clean.
+  New code is expected to pass the strict set clean. **Do not add `#[allow(...)]` as a workaround for
+  lint failures** — fix the underlying issue or rewrite the code so the lint passes cleanly.
 - **DB-touching tests must be `#[serial]`** (from `serial_test`) — they share one SQLite file with
   `dangerously_truncate`, so parallel runs corrupt each other. Bootstrap with `boot_test::<App>()`; for
   HTTP handler tests use `axum_test::TestServer` over `boot.router`.
@@ -120,3 +121,9 @@ overridable via env vars (Loco's `LOCO_` convention).
   it `#![allow]` that lint with an explanatory comment.
 - Task modules separate **pure business-logic functions** (e.g. `already_approved`, `delete_approval`,
   `pending_versions`) from the `Task::run` impl, so the logic is unit-testable without the CLI layer.
+
+## Code Health
+
+CodeScene MCP tools are available for AI-assisted maintainability analysis. See
+`docs/CODESCENE-AGENTS.md` for the standalone-license guidance (pre-commit safeguard, refactoring
+workflow, when to call Code Health tools).

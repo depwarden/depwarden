@@ -1,9 +1,9 @@
 # Clippy configuration for depwarden.
 #
-# The deny/allow directives live in src/lib.rs (and src/bin/main.rs) via
-# #![deny] / #![allow] attributes so they apply at compile time without
-# needing to pass extra flags to `cargo clippy`.  This file is for
-# lint-specific *configuration* (thresholds, lists, etc.).
+# The deny/allow baseline lives in Cargo.toml's `[workspace.lints.clippy]`
+# so it applies at compile time to every workspace crate without needing
+# extra flags to `cargo clippy`.  This file is for lint-specific
+# *configuration* (thresholds, lists, etc.) only.
 
 # Cognitive complexity threshold — default is 25, tighten slightly.
 cognitive-complexity-threshold = 20

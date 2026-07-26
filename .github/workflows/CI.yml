@@ -63,6 +63,8 @@ jobs:
         run: just coverage
 
   ci:
+    # This is the only required status check in branch protection. Adding or removing
+    # parallel jobs (lint, test, coverage) does not require updating GitHub settings.
     needs: [lint, test, coverage]
     runs-on: ubuntu-latest
     if: always()

@@ -1,3 +1,4 @@
+#![allow(clippy::doc_markdown, clippy::items_after_statements)]
 //! Integration tests for the approve / revoke / list_pending tasks.
 //!
 //! These tests exercise the full `run()` path through a real booted app

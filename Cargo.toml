@@ -11,6 +11,21 @@ default-run = "depwarden-cli"
 [workspace.dependencies]
 loco-rs = { version = "0.16" }
 
+# Deny the three main Clippy groups for maximum strictness across every
+# workspace crate and all their targets (lib, binaries, tests, examples).
+# Each member opts in via `[lints] workspace = true`.
+# Specific lints that are unavoidable in a Loco project are carved out as
+# "allow" here; per-module overrides (e.g. in test blocks) stay in-source.
+# priority = -1 so individual lint allows (e.g. missing_panics_doc) can
+# override the group without triggering lint_groups_priority.
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+module_name_repetitions = "allow"
+nursery = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+
 # Forbid `unsafe` across every workspace crate and all their targets
 # (lib, binaries, tests, examples). `forbid` cannot be overridden by an
 # inner `#[allow(unsafe_code)]`. Each member opts in via `[lints] workspace = true`.
@@ -71,3 +86,10 @@ serial_test = { version = "3.1.1" }
 
 [lints]
 workspace = true
+
+# Strip symbols from release binaries at link time. This is cross-safe (the target
+# linker does the stripping, not the host `strip`), so it shrinks every `just dist-*`
+# artifact — musl, apple-darwin, and windows-msvc alike. The Dockerfile's manual
+# `strip` becomes redundant but stays harmless.
+[profile.release]
+strip = "symbols"

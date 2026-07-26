@@ -1,0 +1,10 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "codescene": {
+      "type": "local",
+      "command": ["cs-mcp"],
+      "enabled": true
+    }
+  }
+}

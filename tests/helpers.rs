@@ -1,3 +1,4 @@
+#![allow(clippy::doc_markdown)]
 //! Test helper utilities for depwarden integration tests.
 //!
 //! # How to write a new integration test

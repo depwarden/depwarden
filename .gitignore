@@ -7,6 +7,9 @@
 debug/
 target/
 
+# Local release artifacts produced by `just dist-*`
+/dist/
+
 # include cargo lock
 !Cargo.lock
 
