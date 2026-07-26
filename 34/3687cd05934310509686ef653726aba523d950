@@ -1,0 +1,28 @@
+.opencode/plugins/no-verify.js
+  s_1f02f92017da23::t_ec4cbb57954111 1-9,11-26
+  s_c73e121d7f9d32::t_b5cdcd9e4a19be 10
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "343687cd05934310509686ef653726aba523d950",
+  "prompts": {},
+  "sessions": {
+    "s_1f02f92017da23": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "81727a7d-30c4-4afc-8bab-12e0771689e0",
+        "model": "claude-opus-4-8"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    },
+    "s_c73e121d7f9d32": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_062ba3a10ffeIgaoYVxqhVOvp9",
+        "model": "MiniMax-M2.7"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    }
+  }
+}
