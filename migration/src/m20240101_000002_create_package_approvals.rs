@@ -38,6 +38,9 @@ impl MigrationTrait for Migration {
             )
             .await?;
 
+        // Composite unique index on (package, version). Its leftmost prefix
+        // (package) also serves package-only lookups (find_by_package /
+        // find_approved), so no separate standalone `package` index is needed.
         manager
             .create_index(
                 Index::create()
@@ -46,16 +49,6 @@ impl MigrationTrait for Migration {
                     .col(PackageApprovals::Package)
                     .col(PackageApprovals::Version)
                     .unique()
-                    .to_owned(),
-            )
-            .await?;
-
-        manager
-            .create_index(
-                Index::create()
-                    .name("idx_package_approvals_package")
-                    .table(PackageApprovals::Table)
-                    .col(PackageApprovals::Package)
                     .to_owned(),
             )
             .await
