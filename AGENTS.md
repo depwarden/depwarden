@@ -1,6 +1,6 @@
-# CLAUDE.md
+# AGENTS.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file provides guidance to AI agents when working with code in this repository.
 
 ## General Instructions
 
@@ -104,10 +104,9 @@ overridable via env vars (Loco's `LOCO_` convention).
 ## Conventions
 
 - **Never bypass the git hooks.** Do not pass `--no-verify` or `-n` to `git commit` / `git push` —
-  it skips the prek hooks (fmt, clippy, tests, coverage, secret scan) that gate every commit. A
-  `PreToolUse` hook (`.claude/settings.json` + `.claude/hooks/no-verify.jq`) blocks any `git` command
-  using `--no-verify` or `git commit -n`; non-git commands, legit long flags (`--amend`/`--no-edit`),
-  and flag-like text inside a commit message are all ignored.
+  it skips the prek hooks (fmt, clippy, tests, coverage, secret scan) that gate every commit.
+  Repo-specific git hooks under `.claude/hooks/` (if present) may also block `--no-verify` usage.
+  Legit long flags (`--amend`, `--no-edit`) and flag-like text inside a commit message are all ignored.
 - **Lints are set in-source**, not via CLI flags: `src/lib.rs` has `#![deny(clippy::all/pedantic/nursery)]`
   with a few targeted `#![allow(...)]` (documented inline, mostly for axum's `#[debug_handler]` macro
   expansion). `Cargo.toml` sets `unsafe_code = "forbid"` workspace-wide. `clippy.toml` tunes thresholds.
