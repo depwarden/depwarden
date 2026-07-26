@@ -1,0 +1,20 @@
+AGENTS.md
+  s_69904d46b1fb89::t_9f346429efe03d 1,3
+  s_69904d46b1fb89::t_0b1e1f30b10385 107-109
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "880846ed737d5b637d5fa1a6f0a34511da87e08b",
+  "prompts": {},
+  "sessions": {
+    "s_69904d46b1fb89": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_062c3b39effejfD3umNaQiqe2c",
+        "model": "MiniMax-M2.7"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    }
+  }
+}
