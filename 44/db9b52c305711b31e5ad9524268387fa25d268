@@ -1,0 +1,25 @@
+src/tasks/approve.rs
+  s_910fa2e2e63920::t_328bfa277fab45 109-116,119
+  s_910fa2e2e63920::t_2142082e62b1f2 186-227,229-241
+  s_910fa2e2e63920::t_a36d16442ba6ab 38-80
+  s_910fa2e2e63920::t_24206727195812 228
+AGENTS.md
+  s_910fa2e2e63920::t_85db977261df2f 51-58,68-70,72
+  s_910fa2e2e63920::t_35dc5edb7d5752 59-67,71
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "44db9b52c305711b31e5ad9524268387fa25d268",
+  "prompts": {},
+  "sessions": {
+    "s_910fa2e2e63920": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf446a5f-1eae-42df-a16e-065d63c571b7",
+        "model": "claude-opus-4-8"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    }
+  }
+}
