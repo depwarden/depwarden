@@ -1,0 +1,24 @@
+.claude/hooks/pre-commit
+  s_910fa2e2e63920::t_731fc0f211457d 9,33,54
+  s_910fa2e2e63920::t_d7075b640522bd 6-8,10-15,25,27,31,34
+AGENTS.md
+  s_910fa2e2e63920::t_03c25e921eb534 133-136
+  s_910fa2e2e63920::t_a3311c6af0f61c 132
+  s_910fa2e2e63920::t_1b3353254b6034 138-141
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "5857458f701662339238c4123e6809c0eea55352",
+  "prompts": {},
+  "sessions": {
+    "s_910fa2e2e63920": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf446a5f-1eae-42df-a16e-065d63c571b7",
+        "model": "claude-opus-4-8"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    }
+  }
+}
