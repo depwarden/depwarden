@@ -16,7 +16,7 @@ watch:
 
 # ── Testing & Linting ──────────────────────────────────────────────────────────
 
-COVERAGE_FLAGS := "--ignore-filename-regex 'bin/main\\.rs' --ignore-filename-regex 'src/models/_entities' --ignore-filename-regex 'migration/src'"
+COVERAGE_FLAGS := "--ignore-filename-regex 'bin/main\\.rs|src/models/_entities|migration/src'"
 
 # Show coverage with missing lines highlighted; fails if below 100% (excludes only the binary entry-point shim)
 coverage:
