@@ -1,8 +1,7 @@
-#![allow(clippy::doc_markdown, clippy::items_after_statements)]
-//! Integration tests for the approve / revoke / list_pending tasks.
+//! Integration tests for the `approve` / `revoke` / `list_pending` tasks.
 //!
 //! These tests exercise the full `run()` path through a real booted app
-//! context (SQLite) and complement the unit-level tests that live inside
+//! context (`SQLite`) and complement the unit-level tests that live inside
 //! each task module.
 
 pub mod helpers;
@@ -44,6 +43,9 @@ async fn integration_approve_inserts_row() {
 #[tokio::test]
 #[serial]
 async fn integration_approve_is_idempotent() {
+    use depwarden::models::_entities::package_approvals;
+    use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
+
     let ctx = helpers::app_context().await;
 
     let vars = task::Vars::from_cli_args(vec![
@@ -60,9 +62,6 @@ async fn integration_approve_is_idempotent() {
         .run(&ctx, &vars)
         .await
         .expect("second approve failed");
-
-    use depwarden::models::_entities::package_approvals;
-    use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
 
     let count = package_approvals::Entity::find()
         .filter(package_approvals::Column::Package.eq("idem-pkg"))
@@ -182,6 +181,9 @@ async fn integration_list_pending_delete_approvals_helper() {
 #[tokio::test]
 #[serial]
 async fn integration_approve_inserts_new_row_for_different_version() {
+    use depwarden::models::_entities::package_approvals;
+    use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
+
     let ctx = helpers::app_context().await;
 
     // Seed an approval for one specific version.
@@ -196,9 +198,6 @@ async fn integration_approve_inserts_new_row_for_different_version() {
     ]);
 
     Approve.run(&ctx, &vars).await.expect("approve task failed");
-
-    use depwarden::models::_entities::package_approvals;
-    use sea_orm::{ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter};
 
     let count = package_approvals::Entity::find()
         .filter(package_approvals::Column::Package.eq("specific-pkg"))

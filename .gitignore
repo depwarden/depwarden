@@ -6,6 +6,8 @@
 # will have compiled files and executables
 debug/
 target/
+rust_out
+librust_out.rlib
 
 # Local release artifacts produced by `just dist-*`
 /dist/

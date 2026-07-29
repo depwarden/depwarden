@@ -10,7 +10,6 @@
 // `#[debug_handler]` expands to a diverging helper fn that trips two nursery
 // lints.  Suppress them for this module only.
 #![allow(clippy::diverging_sub_expression)]
-#![allow(clippy::items_after_statements)]
 
 use std::fmt::Write as _;
 
@@ -24,7 +23,7 @@ use serde::Serialize;
 
 use crate::{
     config::ProxyConfig,
-    filter::filter_index,
+    filter::{filter_index, FilterEnv},
     pypi::{fetch_simple_index, PackageFile, PypiError},
 };
 
@@ -121,9 +120,17 @@ pub async fn package_index(
     };
 
     // 3. Apply approval filter.
-    let filtered = filter_index(index, &package, &config, &ctx.db, &http.0)
-        .await
-        .map_err(|e| loco_rs::Error::Message(format!("filter error: {e}")))?;
+    let filtered = filter_index(
+        FilterEnv {
+            db: &ctx.db,
+            pypi_client: &http.0,
+            config: &config,
+            package: &package,
+        },
+        index,
+    )
+    .await
+    .map_err(|e| loco_rs::Error::Message(format!("filter error: {e}")))?;
 
     // 4. If nothing remains, the package is effectively invisible.
     if filtered.files.is_empty() {
@@ -915,6 +922,7 @@ mod tests {
     #[test]
     fn test_render_html_escaping_and_attributes() {
         use crate::pypi::PackageFile;
+        use axum::body::to_bytes;
 
         let files = vec![
             // File with a quote in the URL (potential attribute injection), yanked,
@@ -937,7 +945,6 @@ mod tests {
         ];
 
         // Call render_html and collect the response body via IntoResponse.
-        use axum::body::to_bytes;
         let response = render_html("my-pkg", &files).into_response();
         let body_bytes = tokio::runtime::Runtime::new()
             .unwrap()

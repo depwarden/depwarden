@@ -1,4 +1,3 @@
-#![allow(clippy::doc_markdown)]
 //! Test helper utilities for depwarden integration tests.
 //!
 //! # How to write a new integration test
@@ -43,7 +42,7 @@
 //! # Notes
 //!
 //! - All integration tests that touch the database **must** use `#[serial]`
-//!   (from the `serial_test` crate).  The test config uses a single SQLite
+//!   (from the `serial_test` crate).  The test config uses a single `SQLite`
 //!   file with `dangerously_truncate: true`, so concurrent tests would
 //!   interfere with each other.
 //!
@@ -68,7 +67,7 @@ use loco_rs::{app::AppContext, boot::BootResult, testing::prelude::boot_test};
 /// # Panics
 ///
 /// Panics if the app fails to start.  Check `config/test.yaml` and ensure the
-/// SQLite path is writable if you see failures here.
+/// `SQLite` path is writable if you see failures here.
 pub async fn boot() -> BootResult {
     boot_test::<App>().await.expect("test app failed to boot")
 }

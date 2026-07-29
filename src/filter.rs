@@ -41,6 +41,27 @@ pub enum FilterError {
     Upstream(#[from] pypi::PypiError),
 }
 
+/// Bundled filter parameters for the approval pipeline.
+#[derive(Debug, Clone, Copy)]
+pub struct FilterEnv<'a> {
+    pub db: &'a DatabaseConnection,
+    pub pypi_client: &'a reqwest::Client,
+    pub config: &'a ProxyConfig,
+    pub package: &'a str,
+}
+
+// ---------------------------------------------------------------------------
+// ApprovalContext — internal shared parameters for resolve_approved
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy)]
+struct ApprovalContext<'a> {
+    db: &'a DatabaseConnection,
+    client: &'a reqwest::Client,
+    config: &'a ProxyConfig,
+    package: &'a str,
+}
+
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
@@ -54,17 +75,13 @@ pub enum FilterError {
 ///
 /// Files whose version cannot be parsed are **always** included.
 pub async fn filter_index(
+    env: FilterEnv<'_>,
     index: SimpleIndex,
-    package: &str,
-    config: &ProxyConfig,
-    db: &DatabaseConnection,
-    pypi_client: &reqwest::Client,
 ) -> Result<SimpleIndex, FilterError> {
     if index.files.is_empty() {
         return Ok(index);
     }
 
-    // 1. Collect unique, parse-able versions present in the index.
     let mut unique_versions: HashSet<String> = HashSet::new();
     for file in &index.files {
         if let Some(v) = SimpleIndex::version_from_filename(&file.filename) {
@@ -73,13 +90,17 @@ pub async fn filter_index(
     }
     let unique_versions: Vec<String> = unique_versions.into_iter().collect();
 
-    // 2. Resolve approval for every unique version in one shared pass (batch
-    //    DB round-trips + at most one upstream fetch).
-    let version_approved =
-        resolve_approved(db, pypi_client, config, package, &unique_versions).await?;
+    let version_approved = resolve_approved(
+        ApprovalContext {
+            db: env.db,
+            client: env.pypi_client,
+            config: env.config,
+            package: env.package,
+        },
+        &unique_versions,
+    )
+    .await?;
 
-    // 3. Build filtered index — keep files whose version is approved or
-    //    whose version cannot be parsed at all.
     let files = index
         .files
         .into_iter()
@@ -127,27 +148,19 @@ pub async fn filter_index(
 // add noise for no benefit here.
 #[allow(clippy::implicit_hasher)]
 async fn resolve_approved(
-    db: &DatabaseConnection,
-    client: &reqwest::Client,
-    config: &ProxyConfig,
-    package: &str,
+    ctx: ApprovalContext<'_>,
     versions: &[String],
 ) -> Result<HashMap<String, bool>, FilterError> {
     if versions.is_empty() {
         return Ok(HashMap::new());
     }
 
-    // Dedupe so the DB round-trips and upstream fetch decision operate on the
-    // minimal unique set, regardless of duplicates in the caller's slice.
     let unique_set: HashSet<String> = versions.iter().cloned().collect();
     let unique_versions: Vec<String> = unique_set.into_iter().collect();
 
-    // 1. Batch-resolve upload times already cached in the DB.
     let mut upload_times =
-        package_versions::find_upload_times(db, package, &unique_versions).await?;
+        package_versions::find_upload_times(ctx.db, ctx.package, &unique_versions).await?;
 
-    // 2. Determine which versions are still missing an upload time and, if
-    //    any, do a single upstream fetch for the whole package.
     let missing: HashSet<&str> = unique_versions
         .iter()
         .filter(|v| !upload_times.contains_key(v.as_str()))
@@ -155,39 +168,14 @@ async fn resolve_approved(
         .collect();
 
     if !missing.is_empty() {
-        match pypi::fetch_upload_times(client, &config.upstream_url, package).await {
-            Ok(fetched) => {
-                for (version, dt) in &fetched {
-                    let naive = dt.naive_utc();
-                    // Populate the in-memory map from the full fetched result.
-                    upload_times.insert(version.clone(), naive);
-                    // Only persist versions that were actually missing from
-                    // the DB — do not re-insert (or write unrelated) history.
-                    if missing.contains(version.as_str()) {
-                        // Best-effort persist; ignore unique-constraint races.
-                        let _ = package_versions::insert(db, package, version, naive).await;
-                    }
-                }
-            }
-            Err(err) => {
-                // Safe default: unknown versions stay absent → not approved.
-                // Versions already in the DB or with manual approvals are
-                // unaffected and will still be evaluated correctly below.
-                tracing::warn!(
-                    package,
-                    error = %err,
-                    "fetch_upload_times failed; unknown versions treated as not approved"
-                );
-            }
-        }
+        fetch_and_persist_missing(ctx, &mut upload_times, &missing).await;
     }
 
-    // 3. Batch-load manual approvals for this package (one query).
-    let approved_set = package_approvals::find_approved(db, package, &unique_versions).await?;
+    let approved_set =
+        package_approvals::find_approved(ctx.db, ctx.package, &unique_versions).await?;
 
-    // 4. Apply the approval rules.
     let now = Utc::now().naive_utc();
-    let delay = chrono::Duration::days(i64::from(config.delay_days));
+    let delay = chrono::Duration::days(i64::from(ctx.config.delay_days));
 
     let mut result = HashMap::with_capacity(versions.len());
     for version in versions {
@@ -199,6 +187,31 @@ async fn resolve_approved(
     }
 
     Ok(result)
+}
+
+async fn fetch_and_persist_missing(
+    ctx: ApprovalContext<'_>,
+    upload_times: &mut HashMap<String, chrono::NaiveDateTime>,
+    missing: &HashSet<&str>,
+) {
+    match pypi::fetch_upload_times(ctx.client, &ctx.config.upstream_url, ctx.package).await {
+        Ok(fetched) => {
+            for (version, dt) in &fetched {
+                let naive = dt.naive_utc();
+                upload_times.insert(version.clone(), naive);
+                if missing.contains(version.as_str()) {
+                    let _ = package_versions::insert(ctx.db, ctx.package, version, naive).await;
+                }
+            }
+        }
+        Err(err) => {
+            tracing::warn!(
+                package = ctx.package,
+                error = %err,
+                "fetch_upload_times failed; unknown versions treated as not approved"
+            );
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -221,14 +234,20 @@ async fn resolve_approved(
 /// versions are treated as *not approved* (safe default) and the error is
 /// logged but not propagated.
 pub async fn approved_versions(
-    db: &DatabaseConnection,
-    client: &reqwest::Client,
-    config: &ProxyConfig,
-    package: &str,
+    env: FilterEnv<'_>,
     versions: &[&str],
 ) -> Result<Vec<String>, FilterError> {
     let owned_versions: Vec<String> = versions.iter().map(|v| (*v).to_owned()).collect();
-    let approved = resolve_approved(db, client, config, package, &owned_versions).await?;
+    let approved = resolve_approved(
+        ApprovalContext {
+            db: env.db,
+            client: env.pypi_client,
+            config: env.config,
+            package: env.package,
+        },
+        &owned_versions,
+    )
+    .await?;
 
     Ok(versions
         .iter()
@@ -272,8 +291,57 @@ mod tests {
     }
 
     /// Return a [`NaiveDateTime`] for `now - days`.
-    fn days_ago(days: i64) -> chrono::NaiveDateTime {
+    fn days_past(days: i64) -> chrono::NaiveDateTime {
         (Utc::now() - chrono::Duration::days(days)).naive_utc()
+    }
+
+    /// Build a `FilterEnv` for the given package.
+    fn make_env<'a>(
+        db: &'a DatabaseConnection,
+        client: &'a reqwest::Client,
+        config: &'a ProxyConfig,
+        package: &'a str,
+    ) -> FilterEnv<'a> {
+        FilterEnv {
+            db,
+            pypi_client: client,
+            config,
+            package,
+        }
+    }
+
+    /// A `ProxyConfig` with `delay_days=7` and a placeholder upstream URL.
+    fn cfg7() -> ProxyConfig {
+        ProxyConfig {
+            delay_days: 7,
+            upstream_url: "https://pypi.org".to_string(),
+        }
+    }
+
+    /// Common test fixtures for `filter_index` tests.
+    struct Fixt {
+        pub db: &'static DatabaseConnection,
+        pub client: reqwest::Client,
+        pub config: ProxyConfig,
+    }
+
+    impl Fixt {
+        async fn new() -> Self {
+            let boot = boot_test::<App>().await.expect("boot failed");
+            let db =
+                Box::leak(Box::new(boot.app_context.db.clone())) as &'static DatabaseConnection;
+            let client = reqwest::Client::new();
+            let config = cfg7();
+            Self { db, client, config }
+        }
+        fn env<'a>(&'a self, pkg: &'a str) -> FilterEnv<'a> {
+            FilterEnv {
+                db: self.db,
+                pypi_client: &self.client,
+                config: &self.config,
+                package: pkg,
+            }
+        }
     }
 
     // ── test_approved_by_time ─────────────────────────────────────────────────
@@ -283,24 +351,14 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn test_approved_by_time() {
-        let boot = boot_test::<App>().await.expect("boot failed");
-        let db = &boot.app_context.db;
-
-        package_versions::insert(db, "requests", "2.28.2", days_ago(10))
+        let f = Fixt::new().await;
+        package_versions::insert(f.db, "requests", "2.28.2", days_past(10))
             .await
             .expect("insert failed");
-
-        let config = ProxyConfig {
-            delay_days: 7,
-            upstream_url: "https://pypi.org".to_string(),
-        };
         let index = make_index(&["requests-2.28.2.tar.gz"]);
-        let client = reqwest::Client::new();
-
-        let result = filter_index(index, "requests", &config, db, &client)
+        let result = filter_index(f.env("requests"), index)
             .await
             .expect("filter failed");
-
         assert_eq!(result.files.len(), 1, "version should be approved by time");
     }
 
@@ -310,24 +368,14 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn test_blocked_by_time() {
-        let boot = boot_test::<App>().await.expect("boot failed");
-        let db = &boot.app_context.db;
-
-        package_versions::insert(db, "requests", "2.31.0", days_ago(3))
+        let f = Fixt::new().await;
+        package_versions::insert(f.db, "requests", "2.31.0", days_past(3))
             .await
             .expect("insert failed");
-
-        let config = ProxyConfig {
-            delay_days: 7,
-            upstream_url: "https://pypi.org".to_string(),
-        };
         let index = make_index(&["requests-2.31.0.tar.gz"]);
-        let client = reqwest::Client::new();
-
-        let result = filter_index(index, "requests", &config, db, &client)
+        let result = filter_index(f.env("requests"), index)
             .await
             .expect("filter failed");
-
         assert_eq!(result.files.len(), 0, "version should be blocked by time");
     }
 
@@ -338,27 +386,17 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn test_approved_by_manual_approval() {
-        let boot = boot_test::<App>().await.expect("boot failed");
-        let db = &boot.app_context.db;
-
-        package_versions::insert(db, "numpy", "1.26.0", days_ago(3))
+        let f = Fixt::new().await;
+        package_versions::insert(f.db, "numpy", "1.26.0", days_past(3))
             .await
             .expect("insert failed");
-        package_approvals::insert(db, "numpy", "1.26.0", "alice", None)
+        package_approvals::insert(f.db, "numpy", "1.26.0", "alice", None)
             .await
             .expect("approval insert failed");
-
-        let config = ProxyConfig {
-            delay_days: 7,
-            upstream_url: "https://pypi.org".to_string(),
-        };
         let index = make_index(&["numpy-1.26.0.tar.gz"]);
-        let client = reqwest::Client::new();
-
-        let result = filter_index(index, "numpy", &config, db, &client)
+        let result = filter_index(f.env("numpy"), index)
             .await
             .expect("filter failed");
-
         assert_eq!(
             result.files.len(),
             1,
@@ -374,37 +412,24 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn test_manual_approval_does_not_apply_to_other_versions() {
-        let boot = boot_test::<App>().await.expect("boot failed");
-        let db = &boot.app_context.db;
-
-        // Both versions are brand-new — time-based would block them.
-        package_versions::insert(db, "certifi", "2024.2.2", days_ago(1))
+        let f = Fixt::new().await;
+        package_versions::insert(f.db, "certifi", "2024.2.2", days_past(1))
             .await
             .expect("insert v1 failed");
-        package_versions::insert(db, "certifi", "2024.6.2", days_ago(0))
+        package_versions::insert(f.db, "certifi", "2024.6.2", days_past(0))
             .await
             .expect("insert v2 failed");
-
-        // Approval for only one exact version.
-        package_approvals::insert(db, "certifi", "2024.2.2", "bob", None)
+        package_approvals::insert(f.db, "certifi", "2024.2.2", "bob", None)
             .await
             .expect("approval insert failed");
-
-        let config = ProxyConfig {
-            delay_days: 7,
-            upstream_url: "https://pypi.org".to_string(),
-        };
         let index = make_index(&["certifi-2024.2.2.tar.gz", "certifi-2024.6.2.tar.gz"]);
-        let client = reqwest::Client::new();
-
-        let result = filter_index(index, "certifi", &config, db, &client)
+        let result = filter_index(f.env("certifi"), index)
             .await
             .expect("filter failed");
-
         assert_eq!(
             result.files.len(),
             1,
-            "only the exactly-approved version should pass; the other stays blocked"
+            "only the exactly-approved version should pass"
         );
     }
 
@@ -415,29 +440,18 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn test_multiple_files_same_version_all_blocked() {
-        let boot = boot_test::<App>().await.expect("boot failed");
-        let db = &boot.app_context.db;
-
-        package_versions::insert(db, "scipy", "1.13.0", days_ago(2))
+        let f = Fixt::new().await;
+        package_versions::insert(f.db, "scipy", "1.13.0", days_past(2))
             .await
             .expect("insert failed");
-
-        let config = ProxyConfig {
-            delay_days: 7,
-            upstream_url: "https://pypi.org".to_string(),
-        };
-        // Three files for the same version.
         let index = make_index(&[
             "scipy-1.13.0.tar.gz",
             "scipy-1.13.0-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
             "scipy-1.13.0-cp312-cp312-macosx_10_9_x86_64.whl",
         ]);
-        let client = reqwest::Client::new();
-
-        let result = filter_index(index, "scipy", &config, db, &client)
+        let result = filter_index(f.env("scipy"), index)
             .await
             .expect("filter failed");
-
         assert_eq!(
             result.files.len(),
             0,
@@ -452,17 +466,11 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn test_empty_index_returns_empty() {
-        let boot = boot_test::<App>().await.expect("boot failed");
-        let db = &boot.app_context.db;
-
-        let config = ProxyConfig::default();
+        let f = Fixt::new().await;
         let index = make_index(&[]);
-        let client = reqwest::Client::new();
-
-        let result = filter_index(index, "empty-pkg", &config, db, &client)
+        let result = filter_index(f.env("empty-pkg"), index)
             .await
             .expect("filter failed");
-
         assert!(result.files.is_empty());
     }
 
@@ -482,7 +490,7 @@ mod tests {
         let index = make_index(&["something-weird-1.0.rpm"]);
         let client = reqwest::Client::new();
 
-        let result = filter_index(index, "weird-pkg", &config, db, &client)
+        let result = filter_index(make_env(db, &client, &config, "weird-pkg"), index)
             .await
             .expect("filter failed");
 
@@ -540,7 +548,7 @@ mod tests {
         let index = make_index(&["Pillow-10.3.0.tar.gz"]);
         let client = reqwest::Client::new();
 
-        let result = filter_index(index, "pillow", &config, db, &client)
+        let result = filter_index(make_env(db, &client, &config, "pillow"), index)
             .await
             .expect("filter failed");
 
@@ -581,7 +589,7 @@ mod tests {
         let db = &boot.app_context.db;
 
         // "1.0.0" is cached in the DB (old enough to pass time gate).
-        package_versions::insert(db, "fi-fetch-fail-pkg", "1.0.0", days_ago(10))
+        package_versions::insert(db, "fi-fetch-fail-pkg", "1.0.0", days_past(10))
             .await
             .expect("insert failed");
 
@@ -611,7 +619,7 @@ mod tests {
         let client = reqwest::Client::new();
 
         // Must succeed (not propagate the upstream error).
-        let result = filter_index(index, "fi-fetch-fail-pkg", &config, db, &client)
+        let result = filter_index(make_env(db, &client, &config, "fi-fetch-fail-pkg"), index)
             .await
             .expect("filter_index should not fail on upstream error");
 
@@ -652,7 +660,7 @@ mod tests {
         let index = make_index(&["ghost-fi-pkg-3.0.0.tar.gz"]);
         let client = reqwest::Client::new();
 
-        let result = filter_index(index, "ghost-fi-pkg", &config, db, &client)
+        let result = filter_index(make_env(db, &client, &config, "ghost-fi-pkg"), index)
             .await
             .expect("filter_index should not fail on upstream error");
 
@@ -675,7 +683,7 @@ mod tests {
         let boot = boot_test::<App>().await.expect("boot failed");
         let db = &boot.app_context.db;
 
-        package_versions::insert(db, "fi-zero-pkg", "1.0.0", days_ago(0))
+        package_versions::insert(db, "fi-zero-pkg", "1.0.0", days_past(0))
             .await
             .expect("insert failed");
 
@@ -686,7 +694,7 @@ mod tests {
         let index = make_index(&["fi-zero-pkg-1.0.0.tar.gz"]);
         let client = reqwest::Client::new();
 
-        let result = filter_index(index, "fi-zero-pkg", &config, db, &client)
+        let result = filter_index(make_env(db, &client, &config, "fi-zero-pkg"), index)
             .await
             .expect("filter failed");
 
@@ -715,7 +723,7 @@ mod tests {
         let db = &boot.app_context.db;
 
         // "1.0.0" is cached as uploaded 20 days ago (approved under a 7-day delay).
-        let original_cached = days_ago(20);
+        let original_cached = days_past(20);
         package_versions::insert(db, "d2-pkg", "1.0.0", original_cached)
             .await
             .expect("seed cached version failed");
@@ -755,7 +763,7 @@ mod tests {
         let index = make_index(&["d2-pkg-1.0.0.tar.gz", "d2-pkg-2.0.0.tar.gz"]);
         let client = reqwest::Client::new();
 
-        let result = filter_index(index, "d2-pkg", &config, db, &client)
+        let result = filter_index(make_env(db, &client, &config, "d2-pkg"), index)
             .await
             .expect("filter failed");
 
@@ -822,11 +830,11 @@ mod tests {
         };
 
         // 10 days old -> older than 7-day delay
-        package_versions::insert(db, "av-old-pkg", "1.0.0", days_ago(10))
+        package_versions::insert(db, "av-old-pkg", "1.0.0", days_past(10))
             .await
             .expect("insert failed");
 
-        let result = approved_versions(db, &client, &config, "av-old-pkg", &["1.0.0"])
+        let result = approved_versions(make_env(db, &client, &config, "av-old-pkg"), &["1.0.0"])
             .await
             .expect("filter failed");
 
@@ -852,7 +860,7 @@ mod tests {
             .await
             .expect("insert failed");
 
-        let result = approved_versions(db, &client, &config, "av-new-pkg", &["2.0.0"])
+        let result = approved_versions(make_env(db, &client, &config, "av-new-pkg"), &["2.0.0"])
             .await
             .expect("filter failed");
 
@@ -881,7 +889,7 @@ mod tests {
             .await
             .expect("approval insert failed");
 
-        let result = approved_versions(db, &client, &config, "av-manual-pkg", &["3.0.0"])
+        let result = approved_versions(make_env(db, &client, &config, "av-manual-pkg"), &["3.0.0"])
             .await
             .expect("filter failed");
 
@@ -915,10 +923,12 @@ mod tests {
             .await
             .expect("approval insert failed");
 
-        let result =
-            approved_versions(db, &client, &config, "av-specific-pkg", &["1.0.0", "1.1.0"])
-                .await
-                .expect("filter failed");
+        let result = approved_versions(
+            make_env(db, &client, &config, "av-specific-pkg"),
+            &["1.0.0", "1.1.0"],
+        )
+        .await
+        .expect("filter failed");
 
         assert_eq!(
             result,
@@ -942,7 +952,7 @@ mod tests {
         };
 
         // old: 10 days -> approved by time
-        package_versions::insert(db, "av-mix-pkg", "1.0.0", days_ago(10))
+        package_versions::insert(db, "av-mix-pkg", "1.0.0", days_past(10))
             .await
             .expect("insert v1 failed");
         // recent: 1 day -> blocked
@@ -958,10 +968,12 @@ mod tests {
             .expect("approval insert failed");
 
         let result = approved_versions(
-            db,
-            &client,
-            &config,
-            "av-mix-pkg",
+            FilterEnv {
+                db,
+                pypi_client: &client,
+                config: &config,
+                package: "av-mix-pkg",
+            },
             &["1.0.0", "1.1.0", "1.2.0"],
         )
         .await
@@ -1005,7 +1017,7 @@ mod tests {
         };
 
         // "5.0.0" is NOT in the DB
-        let result = approved_versions(db, &client, &config, "lazyavpkg", &["5.0.0"])
+        let result = approved_versions(make_env(db, &client, &config, "lazyavpkg"), &["5.0.0"])
             .await
             .expect("filter failed");
 
@@ -1047,7 +1059,7 @@ mod tests {
         };
 
         // "9.9.9" not in DB, upstream returns 404
-        let result = approved_versions(db, &client, &config, "ghostavpkg", &["9.9.9"])
+        let result = approved_versions(make_env(db, &client, &config, "ghostavpkg"), &["9.9.9"])
             .await
             .expect("filter failed");
 
@@ -1072,12 +1084,12 @@ mod tests {
             upstream_url: "http://unused.invalid".to_string(),
         };
 
-        // Uploaded a few seconds ago (days_ago(0))
-        package_versions::insert(db, "av-zero-pkg", "0.1.0", days_ago(0))
+        // Uploaded a few seconds ago (days_past(0))
+        package_versions::insert(db, "av-zero-pkg", "0.1.0", days_past(0))
             .await
             .expect("insert failed");
 
-        let result = approved_versions(db, &client, &config, "av-zero-pkg", &["0.1.0"])
+        let result = approved_versions(make_env(db, &client, &config, "av-zero-pkg"), &["0.1.0"])
             .await
             .expect("filter failed");
 
@@ -1098,9 +1110,17 @@ mod tests {
             upstream_url: "http://unused.invalid".to_string(),
         };
 
-        let result = approved_versions(db, &client, &config, "anyavpkg", &[])
-            .await
-            .expect("filter failed");
+        let result = approved_versions(
+            FilterEnv {
+                db,
+                pypi_client: &client,
+                config: &config,
+                package: "anyavpkg",
+            },
+            &[],
+        )
+        .await
+        .expect("filter failed");
 
         assert!(result.is_empty());
     }
@@ -1120,7 +1140,7 @@ mod tests {
         let db = &boot.app_context.db;
         let client = reqwest::Client::new();
 
-        let original_cached = days_ago(20);
+        let original_cached = days_past(20);
         package_versions::insert(db, "av-d2-pkg", "1.0.0", original_cached)
             .await
             .expect("seed cached version failed");
@@ -1154,9 +1174,12 @@ mod tests {
             upstream_url: server.url(),
         };
 
-        let result = approved_versions(db, &client, &config, "av-d2-pkg", &["1.0.0", "2.0.0"])
-            .await
-            .expect("filter failed");
+        let result = approved_versions(
+            make_env(db, &client, &config, "av-d2-pkg"),
+            &["1.0.0", "2.0.0"],
+        )
+        .await
+        .expect("filter failed");
 
         mock.assert_async().await;
 
@@ -1213,7 +1236,7 @@ mod tests {
         let config = ProxyConfig::default();
         let index = make_index(&["requests-2.32.0.tar.gz"]);
 
-        let result = filter_index(index, "requests", &config, &db, &client).await;
+        let result = filter_index(make_env(&db, &client, &config, "requests"), index).await;
         assert!(
             result.is_err(),
             "DB error from find_upload_times must propagate"
@@ -1228,7 +1251,7 @@ mod tests {
         let client = reqwest::Client::new();
         let config = ProxyConfig::default();
 
-        let result = approved_versions(&db, &client, &config, "mypkg", &["1.0.0"]).await;
+        let result = approved_versions(make_env(&db, &client, &config, "mypkg"), &["1.0.0"]).await;
         assert!(
             result.is_err(),
             "DB error from find_upload_times must propagate"
@@ -1287,7 +1310,7 @@ mod tests {
         };
         let index = make_index(&["mypkg-1.0.0.tar.gz"]);
 
-        let result = filter_index(index, "mypkg", &config, &db, &client).await;
+        let result = filter_index(make_env(&db, &client, &config, "mypkg"), index).await;
         assert!(
             result.is_err(),
             "DB error from find_approved must propagate"
@@ -1316,7 +1339,7 @@ mod tests {
             upstream_url: server.url(),
         };
 
-        let result = approved_versions(&db, &client, &config, "mypkg2", &["1.0.0"]).await;
+        let result = approved_versions(make_env(&db, &client, &config, "mypkg2"), &["1.0.0"]).await;
         assert!(
             result.is_err(),
             "DB error from find_approved must propagate"
@@ -1356,7 +1379,7 @@ mod tests {
         };
 
         // "1.0.0" is NOT in the DB and NOT returned by upstream.
-        let result = approved_versions(db, &client, &config, "orphanpkg", &["1.0.0"])
+        let result = approved_versions(make_env(db, &client, &config, "orphanpkg"), &["1.0.0"])
             .await
             .expect("filter failed");
 
@@ -1378,7 +1401,7 @@ mod tests {
         let client = reqwest::Client::new();
         let config = ProxyConfig::default();
 
-        let result = approved_versions(&db, &client, &config, "mypkg2", &["1.0.0"]).await;
+        let result = approved_versions(make_env(&db, &client, &config, "mypkg2"), &["1.0.0"]).await;
         assert!(
             result.is_err(),
             "DB error must propagate from approved_versions"
