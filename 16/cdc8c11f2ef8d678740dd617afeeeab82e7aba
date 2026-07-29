@@ -1,0 +1,109 @@
+Cargo.toml
+  s_c245acc701bf31::t_b1f1bfe27465ee 23
+  s_c245acc701bf31::t_ff921595dfb6d4 33
+.gitignore
+  s_6afea70d0fa134::t_be42e112d44e3c 10
+  s_6afea70d0fa134::t_fb42c50296ba31 9
+tests/tasks_test.rs
+  s_6afea70d0fa134::t_6d79004b1f2480 186
+  s_c245acc701bf31::t_1bf779f4f0ce00 1
+  s_6afea70d0fa134::t_70d87627331de3 48
+  s_6afea70d0fa134::t_d8aedc8ddb3ec1 4
+  s_6afea70d0fa134::t_e79b4ed73d8da8 184-185
+  s_6afea70d0fa134::t_adfd0a64aae443 46-47
+AGENTS.md
+  s_c245acc701bf31::t_c5f3192a33ea4a 9
+src/controllers/simple.rs
+  s_c245acc701bf31::t_b3ce7941129649 123-133
+  s_6afea70d0fa134::t_e8bb9d324b98b8 925
+  s_c245acc701bf31::t_8bc87f4e8734a4 26
+src/filter.rs
+  s_c245acc701bf31::t_9632f3a090c759 443-444,452,469,471
+  s_c245acc701bf31::t_a50138ed4dc793 237,241,248-250
+  s_c245acc701bf31::t_c5913549d23c2b 294
+  s_c245acc701bf31::t_4cf0a40c251718 322-330,333-336,344
+  s_c245acc701bf31::t_f7210dd34a528e 697
+  s_c245acc701bf31::t_b8dcd05849fe3a 337
+  s_c245acc701bf31::t_611f422c0f36b7 1178
+  s_c245acc701bf31::t_c4bc6a7075d22f 837
+  s_c245acc701bf31::t_8fca800317d1e1 1092
+  s_c245acc701bf31::t_361913a2cfea4b 44-64,93,100-102,215
+  s_c245acc701bf31::t_2e6a774fd5c3eb 927
+  s_c245acc701bf31::t_45d7e20eb5fe74 892
+  s_c245acc701bf31::t_0a8d386c23fbb2 1313
+  s_c245acc701bf31::t_e86afd77b6a8c4 1382
+  s_c245acc701bf31::t_633571b316629a 151,162,171,174-175,178,192-214
+  s_c245acc701bf31::t_78e835b6160b48 313
+  s_c245acc701bf31::t_5da02d55bed9d5 371-372,376
+  s_c245acc701bf31::t_affe64aea16e79 1404
+  s_c245acc701bf31::t_906f7262f00902 345-346
+  s_c245acc701bf31::t_a712b5bfd0c2ef 1342
+  s_c245acc701bf31::t_82c73c779406c3 592,686,726,833,955,1087-1088,1143
+  s_c245acc701bf31::t_d25909f09fb503 354-355,359
+  s_c245acc701bf31::t_fa15488eb9df7c 622
+  s_c245acc701bf31::t_8b7ae9af9481a7 766
+  s_c245acc701bf31::t_e3a3f948782735 298-299,301-304,314
+  s_c245acc701bf31::t_d9648c95d5310d 551
+  s_c245acc701bf31::t_2efcc2e49a9f62 1020
+  s_c245acc701bf31::t_f8bd1c692327ea 1239
+  s_c245acc701bf31::t_ce2287772cdbc9 321
+  s_c245acc701bf31::t_2a463c22e8e594 78,94-99,242-247,305,307-310,315-318,331-332,338-343,432,926,928-931,971-976,1113-1123,1177,1179-1182
+  s_c245acc701bf31::t_db6c800cde60e5 1254
+  s_c245acc701bf31::t_7b1dde14db554b 311-312,319-320
+  s_c245acc701bf31::t_15b4b2d3d6f978 300,306
+  s_c245acc701bf31::t_1f9c7e9b9b2827 1062
+  s_c245acc701bf31::t_15df465d83bf30 415-416,419,422,426
+  s_c245acc701bf31::t_b9f5b570d53c3c 389-390,393,397
+  s_c245acc701bf31::t_1afdf85467f40f 663
+  s_c245acc701bf31::t_7b45080b7924b6 863
+  s_c245acc701bf31::t_2edc4777394d13 493
+  s_c245acc701bf31::t_e48bd712bfd9e5 216
+.claude/skills/jina-fallback/SKILL.md
+  s_dba6cca6ba8824::t_f29a3f75690de9 3-20,23
+  s_c245acc701bf31::t_2a463c22e8e594 24
+  s_19ede49dc6154b::t_cc7f3968c02a53 22
+  s_c245acc701bf31::t_9d7f3afd88616d 1-2,21
+tests/helpers.rs
+  s_6afea70d0fa134::t_6dcd55dc4d2ad5 70
+  s_6afea70d0fa134::t_cab9fd13a228f2 45
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "16cdc8c11f2ef8d678740dd617afeeeab82e7aba",
+  "prompts": {},
+  "sessions": {
+    "s_19ede49dc6154b": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_053120c11ffeYiFe44cHvQiBxQ",
+        "model": "MiniMax-M2.7"
+      },
+      "human_author": null
+    },
+    "s_6afea70d0fa134": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_062ae2e55ffeslblglteVnAQqJ",
+        "model": "MiniMax-M2.7"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    },
+    "s_c245acc701bf31": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_0627ca268ffeUf6xsS7xXZJFIM",
+        "model": "glm-5.2"
+      },
+      "human_author": null
+    },
+    "s_dba6cca6ba8824": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_052f86c52ffeHw4zde1YmS6Sr2",
+        "model": "MiniMax-M2.7"
+      },
+      "human_author": null
+    }
+  }
+}
