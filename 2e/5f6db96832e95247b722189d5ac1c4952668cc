@@ -1,0 +1,25 @@
+justfile
+  s_c245acc701bf31::t_4d21e239ed086a 27
+  s_c245acc701bf31::t_5fcde509a72ef1 19
+  s_c245acc701bf31::t_8683627ed6ed9a 35
+AGENTS.md
+  s_c245acc701bf31::t_ec2f5be1211671 133-135
+prek.toml
+  s_c245acc701bf31::t_5e1372b7bc0f3b 37
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "2e5f6db96832e95247b722189d5ac1c4952668cc",
+  "prompts": {},
+  "sessions": {
+    "s_c245acc701bf31": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_0627ca268ffeUf6xsS7xXZJFIM",
+        "model": "glm-5.2"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    }
+  }
+}
