@@ -34,7 +34,7 @@ hooks = [
 repo = "https://github.com/tombi-toml/tombi-pre-commit"
 rev = "v1.2.4"
 hooks = [
-  { id = "tombi-format", exclude = '^Cargo\.lock$' },
+  { id = "tombi-format", exclude = '^Cargo\.lock$|^justfile$|^prek\.toml$' },
   { id = "tombi-lint", exclude = '^Cargo\.lock$' }
 ]
 

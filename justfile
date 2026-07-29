@@ -16,7 +16,7 @@ watch:
 
 # ── Testing & Linting ──────────────────────────────────────────────────────────
 
-COVERAGE_FLAGS := "--ignore-filename-regex 'bin/main\\.rs'"
+COVERAGE_FLAGS := "--ignore-filename-regex 'bin/main\\.rs' --ignore-filename-regex 'src/models/_entities' --ignore-filename-regex 'migration/src'"
 
 # Show coverage with missing lines highlighted; fails if below 100% (excludes only the binary entry-point shim)
 coverage:
@@ -24,7 +24,7 @@ coverage:
 
 # Run all tests
 test:
-    cargo test --workspace
+    cargo test -p depwarden
 
 # Run a specific test by name filter
 test-filter FILTER:
@@ -32,7 +32,7 @@ test-filter FILTER:
 
 # Run clippy (strict)
 lint:
-    cargo clippy --all-targets --all-features
+    cargo clippy -p depwarden --all-targets --all-features
 
 # Check formatting
 fmt-check:

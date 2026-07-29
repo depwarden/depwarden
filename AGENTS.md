@@ -130,3 +130,6 @@ overridable via env vars (Loco's `LOCO_` convention).
 CodeScene MCP tools are available for AI-assisted maintainability analysis. See
 `docs/CODESCENE-AGENTS.md` for the CodeScene guidance (pre-commit safeguard, refactoring
 workflow, technical debt prioritization, when to call Code Health tools).
+
+**Exclude from CodeScene analysis:** `src/models/_entities/` (SeaORM-generated) and
+`migration/src/` (boilerplate migrations).
