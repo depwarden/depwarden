@@ -155,9 +155,10 @@ overridable via env vars (Loco's `LOCO_` convention).
 
 ## Code Health
 
-CodeScene MCP tools are available for AI-assisted maintainability analysis. See
-`docs/CODESCENE-AGENTS.md` for the CodeScene guidance (pre-commit safeguard, refactoring
-workflow, technical debt prioritization, when to call Code Health tools).
+CodeScene MCP tools are available for AI-assisted maintainability analysis; the CodeScene
+guidance (pre-commit safeguard, refactoring workflow, technical debt prioritization, when to
+call Code Health tools) loads automatically via the server's tool instructions. **Target Code
+Health 10.0** — 9+ is not "good enough"; refactor regressions rather than declaring done.
 
 **Exclude from CodeScene analysis:** `src/models/_entities/` (SeaORM-generated) and
 `migration/src/` (boilerplate migrations).
