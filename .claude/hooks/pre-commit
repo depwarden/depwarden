@@ -2,12 +2,17 @@
 #
 # pre-commit hook that requires explicit confirmation before committing.
 # Displays the diff and asks the user to type "COMMIT" to proceed.
-# This prevents accidental auto-commits from AI agents.
 #
-# Skip if:
-# - No staged changes
-# - GIT_ALLOW_PROTOCOL environment variable is set (e.g. in CI scripts)
-# - stdin is not a TTY (non-interactive)
+# Purpose: a speed-bump against *accidental* auto-commits by an AI agent — it
+# forces the agent back to the user to confirm the commit was actually asked
+# for. It is deliberately NOT an impassable wall.
+#
+# Skip when:
+# - Nothing is staged.
+# - GIT_ALLOW_PROTOCOL is set — the sanctioned path for an explicitly-requested
+#   or scripted/CI commit. (--no-verify is still forbidden by repo policy; see
+#   AGENTS.md.)
+# Otherwise, on a TTY the user types COMMIT to confirm; off a TTY it blocks.
 
 set -euo pipefail
 
@@ -17,16 +22,16 @@ if git diff --cached --quiet 2>/dev/null && git diff --quiet 2>/dev/null; then
     exit 0
 fi
 
-# Skip if explicitly allowed (for scripted use)
+# Sanctioned escape for an explicitly-requested or scripted/CI commit.
 if [[ -n "${GIT_ALLOW_PROTOCOL:-}" ]]; then
-    echo "pre-commit (commit-block): GIT_ALLOW_PROTOCOL set, skipping."
+    echo "pre-commit (commit-block): GIT_ALLOW_PROTOCOL set, skipping confirmation."
     exit 0
 fi
 
-# Skip if not a TTY (non-interactive)
+# Off a TTY with no sanctioned escape: block and send the agent back to ask.
 if [[ ! -t 0 ]]; then
-    echo "pre-commit (commit-block): non-interactive, blocking commit."
-    echo "Type 'git commit --no-verify' to bypass (not recommended)."
+    echo "pre-commit (commit-block): non-interactive commit blocked."
+    echo "Confirm the user asked for this commit, then re-run with GIT_ALLOW_PROTOCOL=1."
     exit 1
 fi
 

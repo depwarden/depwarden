@@ -129,11 +129,16 @@ overridable via env vars (Loco's `LOCO_` convention).
 - **Never bypass the git hooks.** Do not pass `--no-verify` to `git commit` / `git push`, nor `-n` to
   `git commit` (for `commit`, `-n` *is* `--no-verify`; note `git push -n` means `--dry-run`, not a bypass) —
   it skips the prek hooks (fmt, clippy, tests, coverage, secret scan) that gate every commit.
-  Repo-specific git hooks under `.claude/hooks/` (if present) may also block `--no-verify` usage.
+  Claude Code pre-tool-use hooks under `.claude/hooks/` (invoked via `.claude/settings.json`, not Git
+  hooks) may also block `--no-verify` usage. The `.git/hooks/` commit guard is a speed-bump against
+  accidental agent commits: on a TTY it asks a human to type `COMMIT`; off a TTY the only sanctioned
+  path is `GIT_ALLOW_PROTOCOL=1` (never `--no-verify`), which an agent uses **only** for a commit the
+  user explicitly asked for.
   Legit long flags (`--amend`, `--no-edit`) and flag-like text inside a commit message are all ignored.
-- **Never `git push` unless explicitly asked.** Committing locally is fine, but pushing to the remote
-  (which updates the PR and shares work) requires an explicit request *each time* — approval to commit,
-  or to push an earlier batch, does not carry over to the next push.
+- **Never commit or push unless explicitly asked** — and each is a *separate* explicit request *each
+  time*. Approval to commit does not authorize a push; approval to push an earlier batch does not carry
+  over to the next. Doing the work is not authorization to record or share it: stage and show the diff,
+  then wait for the explicit "commit" / "push" command.
 - **Lints are set in-source**, not via CLI flags: `src/lib.rs` has `#![deny(clippy::all/pedantic/nursery)]`
   with a few targeted `#![allow(...)]` (documented inline, mostly for axum's `#[debug_handler]` macro
   expansion). `Cargo.toml` sets `unsafe_code = "forbid"` workspace-wide. `clippy.toml` tunes thresholds.
