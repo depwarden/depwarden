@@ -1,0 +1,42 @@
+Cargo.toml
+  s_c245acc701bf31::t_b1f1bfe27465ee 23
+tests/tasks_test.rs
+  s_6afea70d0fa134::t_70d87627331de3 48
+  s_6afea70d0fa134::t_adfd0a64aae443 46-47
+  s_6afea70d0fa134::t_d8aedc8ddb3ec1 4
+  s_6afea70d0fa134::t_e79b4ed73d8da8 184-185
+  s_6afea70d0fa134::t_6d79004b1f2480 186
+  s_c245acc701bf31::t_1bf779f4f0ce00 1
+.gitignore
+  s_6afea70d0fa134::t_fb42c50296ba31 9
+  s_6afea70d0fa134::t_be42e112d44e3c 10
+tests/helpers.rs
+  s_6afea70d0fa134::t_6dcd55dc4d2ad5 70
+  s_6afea70d0fa134::t_cab9fd13a228f2 45
+src/controllers/simple.rs
+  s_6afea70d0fa134::t_e8bb9d324b98b8 917
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "53f8b2999f9959a60e23bc2f53f67a5672373d56",
+  "prompts": {},
+  "sessions": {
+    "s_6afea70d0fa134": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_062ae2e55ffeslblglteVnAQqJ",
+        "model": "MiniMax-M2.7"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    },
+    "s_c245acc701bf31": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_0627ca268ffeUf6xsS7xXZJFIM",
+        "model": "glm-5.2"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    }
+  }
+}
