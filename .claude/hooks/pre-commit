@@ -1,0 +1,49 @@
+#!/bin/bash
+#
+# pre-commit hook that requires explicit confirmation before committing.
+# Displays the diff and asks the user to type "COMMIT" to proceed.
+# This prevents accidental auto-commits from AI agents.
+#
+# Skip if:
+# - No staged changes
+# - GIT_ALLOW_PROTOCOL environment variable is set (e.g. in CI scripts)
+# - stdin is not a TTY (non-interactive)
+
+set -euo pipefail
+
+# Skip if no staged changes
+if git diff --cached --quiet 2>/dev/null && git diff --quiet 2>/dev/null; then
+    echo "pre-commit (commit-block): nothing to commit, skipping."
+    exit 0
+fi
+
+# Skip if explicitly allowed (for scripted use)
+if [[ -n "${GIT_ALLOW_PROTOCOL:-}" ]]; then
+    echo "pre-commit (commit-block): GIT_ALLOW_PROTOCOL set, skipping."
+    exit 0
+fi
+
+# Skip if not a TTY (non-interactive)
+if [[ ! -t 0 ]]; then
+    echo "pre-commit (commit-block): non-interactive, blocking commit."
+    echo "Type 'git commit --no-verify' to bypass (not recommended)."
+    exit 1
+fi
+
+echo ""
+echo "=========================================="
+echo "PRE-COMMIT BLOCK"
+echo "=========================================="
+echo ""
+git diff --cached --stat
+echo ""
+echo "=========================================="
+echo ""
+echo "Type COMMIT to confirm this commit: "
+read -r response
+if [[ "$response" != "COMMIT" ]]; then
+    echo "Aborted."
+    exit 1
+fi
+
+echo "Confirmed."
