@@ -48,6 +48,28 @@ its failure modes. Common techniques used here to hit error paths:
 - `mockito` upstream returning 503/404/truncated bodies to exercise HTTP error handling.
 - SQLite triggers (`RAISE(ABORT, ...)`) to make an INSERT fail while a SELECT succeeds.
 
+## Architectural style
+
+The codebase follows a **layered architecture** with a **service layer** and **anemic models** —
+a standing convention to conform to, not a per-task decision. Layers depend downward only, and the
+guiding rule is: **the service layer must not know how it was invoked.** If a piece of business logic
+can't tell whether it was reached over HTTP or from the CLI, the layering is correct.
+
+- **Delivery / view layer** — anything that turns an external request into a call and formats the
+  response back out. Both the HTTP controllers **and** the CLI task shells live here — a CLI is a
+  delivery mechanism, same as HTTP. This layer owns arg parsing, content negotiation, HTTP status /
+  exit codes, and output formatting — never business rules.
+- **Service / business-logic layer** — the approval filter, plus the pure functions each task module
+  keeps *separate* from its `Task::run`. These take a DB connection and plain args, return data (or a
+  typed outcome enum), and are unit-testable without any CLI/HTTP layer. A domain decision belongs
+  **here**, reported as data, so a second delivery mechanism can reuse it with zero copy-paste.
+- **Model layer** — deliberately *dumb*: ORM entities plus thin query helpers. Validation and
+  constraints only; no business rules.
+
+Litmus test when adding code: could this logic be reused from a second delivery mechanism without
+copy-paste? If not, it's probably leaked into a view and belongs in a service function. This is
+*architecture* (a reusable structural style); the per-feature act of applying it is *solution design*.
+
 ## Architecture / request flow
 
 The core is the **approval filter**, not generic proxying. A `GET /simple/{package}/` request flows:

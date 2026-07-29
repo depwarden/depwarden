@@ -35,6 +35,49 @@ pub async fn already_approved(
     Ok(count > 0)
 }
 
+/// What an [`approve_version`] call did.
+///
+/// Reported as data so the delivery layer (CLI now, a future HTTP handler
+/// later) can decide how to phrase the result without re-implementing the
+/// idempotency rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApproveOutcome {
+    /// A new approval row was created.
+    Inserted,
+    /// An approval for this exact `(package, version)` already existed; the
+    /// call was a no-op.
+    AlreadyApproved,
+}
+
+/// Approve an exact `(package, version)` pair, idempotently.
+///
+/// Attempts the insert directly and lets the `(package, version)` unique index
+/// be the single source of truth for "already approved": a unique-constraint
+/// violation means another approval already exists, so re-approving is a clean
+/// no-op. This avoids the race window inherent in a separate check-then-insert
+/// (two concurrent approvals could both pass a pre-insert existence check
+/// before either has written its row). Any other DB error propagates.
+pub async fn approve_version(
+    db: &sea_orm::DatabaseConnection,
+    package: &str,
+    version: &str,
+    by: &str,
+    note: Option<&str>,
+) -> Result<ApproveOutcome, sea_orm::DbErr> {
+    match crate::models::package_approvals::insert(db, package, version, by, note).await {
+        Ok(_) => Ok(ApproveOutcome::Inserted),
+        Err(err)
+            if matches!(
+                err.sql_err(),
+                Some(sea_orm::SqlErr::UniqueConstraintViolation(_))
+            ) =>
+        {
+            Ok(ApproveOutcome::AlreadyApproved)
+        }
+        Err(err) => Err(err),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Task implementation
 // ---------------------------------------------------------------------------
@@ -63,40 +106,17 @@ impl task::Task for Approve {
 
         let db = &app_context.db;
 
-        // Attempt the insert directly and let the `(package, version)` unique
-        // index be the single source of truth for "already approved": a
-        // unique-constraint violation means another approval already exists
-        // for this exact version, so re-approving it is a clean, idempotent
-        // no-op. This avoids the race window inherent in a separate
-        // check-then-insert (two concurrent `approve` runs could both pass a
-        // pre-insert existence check before either has written its row).
-        let insert_result = crate::models::package_approvals::insert(
-            db,
-            package,
-            version,
-            by,
-            note.map(String::as_str),
-        )
-        .await;
+        let outcome = approve_version(db, package, version, by, note.map(String::as_str))
+            .await
+            .map_err(|err| Error::Message(format!("failed to insert approval: {err}")))?;
 
-        match insert_result {
-            Ok(_) => {
-                println!("Approved: {package}=={version} (by {by})");
-                Ok(())
-            }
-            Err(err) => {
-                let is_duplicate = matches!(
-                    err.sql_err(),
-                    Some(sea_orm::SqlErr::UniqueConstraintViolation(_))
-                );
-                if is_duplicate {
-                    println!("Already approved: {package}=={version} — nothing to do.");
-                    Ok(())
-                } else {
-                    Err(Error::Message(format!("failed to insert approval: {err}")))
-                }
+        match outcome {
+            ApproveOutcome::Inserted => println!("Approved: {package}=={version} (by {by})"),
+            ApproveOutcome::AlreadyApproved => {
+                println!("Already approved: {package}=={version} — nothing to do.");
             }
         }
+        Ok(())
     }
 }
 
@@ -161,6 +181,62 @@ mod tests {
             .expect("query failed");
 
         assert!(!result);
+    }
+
+    /// `approve_version` inserts a new row and reports `Inserted`.
+    #[tokio::test]
+    #[serial]
+    async fn test_approve_version_inserts_and_reports_inserted() {
+        let boot: BootResult = boot_test::<App>().await.expect("boot failed");
+        let db = &boot.app_context.db;
+
+        let outcome = approve_version(db, "requests", "2.32.0", "alice", Some("ok"))
+            .await
+            .expect("approve failed");
+
+        assert_eq!(outcome, ApproveOutcome::Inserted);
+        assert!(already_approved(db, "requests", "2.32.0").await.unwrap());
+    }
+
+    /// Re-approving the same `(package, version)` reports `AlreadyApproved`
+    /// and does not create a duplicate row (the unique-constraint arm).
+    #[tokio::test]
+    #[serial]
+    async fn test_approve_version_duplicate_reports_already_approved() {
+        let boot: BootResult = boot_test::<App>().await.expect("boot failed");
+        let db = &boot.app_context.db;
+
+        approve_version(db, "flask", "3.0.0", "alice", None)
+            .await
+            .expect("first approve failed");
+        let outcome = approve_version(db, "flask", "3.0.0", "bob", None)
+            .await
+            .expect("second approve must be a clean no-op");
+
+        assert_eq!(outcome, ApproveOutcome::AlreadyApproved);
+
+        let count = package_approvals::Entity::find()
+            .filter(package_approvals::Column::Package.eq("flask"))
+            .filter(package_approvals::Column::Version.eq("3.0.0"))
+            .count(db)
+            .await
+            .expect("count failed");
+        assert_eq!(count, 1, "duplicate approve must not add a row");
+    }
+
+    /// `approve_version` propagates a non-unique-constraint DB error rather
+    /// than misclassifying it as an idempotent no-op (bare schema-less `SQLite`).
+    #[tokio::test]
+    async fn test_approve_version_propagates_db_error() {
+        let db = sea_orm::Database::connect("sqlite::memory:")
+            .await
+            .expect("in-memory SQLite failed");
+
+        let result = approve_version(&db, "pkg", "1.0.0", "tester", None).await;
+        assert!(
+            result.is_err(),
+            "DB error must propagate from approve_version"
+        );
     }
 
     // -- integration test: run() --------------------------------------------
