@@ -16,11 +16,11 @@ loco-rs = { version = "0.16" }
 # Each member opts in via `[lints] workspace = true`.
 # Specific lints that are unavoidable in a Loco project are carved out as
 # "allow" here; per-module overrides (e.g. in test blocks) stay in-source.
-# priority = -1 so individual lint allows (e.g. missing_panics_doc) can
+# priority = -1 so individual lint allows (e.g. module_name_repetitions) can
 # override the group without triggering lint_groups_priority.
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
-items_after_statements = "allow"  # nursery lint; too strict for macro-heavy code
+items_after_statements = "allow"
 module_name_repetitions = "allow"
 pedantic = { level = "deny", priority = -1 }
 
