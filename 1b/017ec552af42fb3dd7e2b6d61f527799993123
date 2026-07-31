@@ -1,0 +1,20 @@
+Cargo.toml
+  s_b2cf63863fefe7::t_d37c2d75fa0c74 19
+  s_b2cf63863fefe7::t_77dba718552ba7 23
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "1b017ec552af42fb3dd7e2b6d61f527799993123",
+  "prompts": {},
+  "sessions": {
+    "s_b2cf63863fefe7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "673a295f-d170-4456-a0eb-6fd72eff0c22",
+        "model": "claude-opus-4-8"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    }
+  }
+}
