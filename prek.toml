@@ -105,6 +105,15 @@ hooks = [
     verbose = true
   },
   {
+    id = "no-clippy-allow",
+    name = "no clippy allow-attributes",
+    entry = "just no-clippy-allow",
+    language = "system",
+    pass_filenames = false,
+    types = ["rust"],
+    verbose = true
+  },
+  {
     id = "cargo-test",
     name = "cargo test",
     entry = "just test",

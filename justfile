@@ -42,8 +42,19 @@ fmt-check:
 fmt:
     cargo fmt
 
+# Forbid clippy allow-attributes in source — fix the lint, don't suppress it
+no-clippy-allow:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    hits=$(git ls-files '*.rs' | grep -vE '^(src/models/_entities/|migration/)' | xargs grep -nE '#!?\[allow\(clippy::' || true)
+    if [ -n "$hits" ]; then
+      echo "$hits" >&2
+      echo "error: clippy allow-attributes are forbidden — fix the underlying lint instead of suppressing it." >&2
+      exit 1
+    fi
+
 # Run everything: fmt, lint, test
-check: fmt-check lint test
+check: fmt-check no-clippy-allow lint test
 
 # ── Build ──────────────────────────────────────────────────────────────────────
 
