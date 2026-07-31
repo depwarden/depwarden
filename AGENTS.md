@@ -6,6 +6,8 @@ This file provides guidance to AI agents when working with code in this reposito
 
 - Be brief
 - Use TDD
+- No comments — let clever, descriptive names carry the intent instead. Exception: public functions
+  carry a doc comment documenting `# Errors` (when returning `Result`) and `# Panics` (when they can panic).
 - **Never commit or push without explicit command** — each action requires a separate, explicit request.
 
 ## What this is

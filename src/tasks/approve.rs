@@ -22,6 +22,10 @@ pub struct Approve;
 
 /// Returns `true` when at least one approval row already exists for the exact
 /// given `(package, version)` pair.
+///
+/// # Errors
+///
+/// Returns the `SeaORM` `DbErr` if the count query fails.
 pub async fn already_approved(
     db: &sea_orm::DatabaseConnection,
     package: &str,
@@ -57,6 +61,12 @@ pub enum ApproveOutcome {
 /// no-op. This avoids the race window inherent in a separate check-then-insert
 /// (two concurrent approvals could both pass a pre-insert existence check
 /// before either has written its row). Any other DB error propagates.
+///
+/// # Errors
+///
+/// Returns the `SeaORM` `DbErr` if the INSERT fails for any reason other than a
+/// unique-constraint violation (which is reported as
+/// [`ApproveOutcome::AlreadyApproved`], not an error).
 pub async fn approve_version(
     db: &sea_orm::DatabaseConnection,
     approval: crate::models::package_approvals::NewApproval<'_>,

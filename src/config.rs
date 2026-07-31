@@ -44,6 +44,12 @@ pub struct Settings {
 impl Settings {
     /// Parse `Settings` from the optional `serde_json::Value` stored in
     /// `ctx.config.settings`.  Missing or null values fall back to defaults.
+    ///
+    /// # Errors
+    ///
+    /// Returns the `serde_json::Error` from `serde_json::from_value` if a
+    /// present, non-null value does not deserialize into `Settings` (e.g. a
+    /// field has the wrong type).
     pub fn from_json(value: Option<&serde_json::Value>) -> Result<Self, serde_json::Error> {
         match value {
             None | Some(serde_json::Value::Null) => Ok(Self::default()),
@@ -184,24 +190,27 @@ upstream_url: "https://example.com"
     fn naive_yaml_to_json(yaml: &str) -> serde_json::Value {
         let mut map = serde_json::Map::new();
         for line in yaml.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
                 continue;
             }
-            if let Some((key, val)) = line.split_once(':') {
-                let key = key.trim().to_string();
-                let val = val.trim().trim_matches('"');
-                // Try integer first, then string
-                if let Ok(n) = val.parse::<u64>() {
-                    map.insert(key, serde_json::Value::Number(n.into()));
-                } else if val.is_empty() {
-                    // bare key: treat as empty object so #[serde(default)] kicks in
-                    map.insert(key, serde_json::Value::Object(serde_json::Map::new()));
-                } else {
-                    map.insert(key, serde_json::Value::String(val.to_string()));
-                }
+            if let Some((key, val)) = trimmed.split_once(':') {
+                map.insert(
+                    key.trim().to_string(),
+                    yaml_scalar_to_json(val.trim().trim_matches('"')),
+                );
             }
         }
         serde_json::Value::Object(map)
+    }
+
+    fn yaml_scalar_to_json(val: &str) -> serde_json::Value {
+        if let Ok(n) = val.parse::<u64>() {
+            serde_json::Value::Number(n.into())
+        } else if val.is_empty() {
+            serde_json::Value::Object(serde_json::Map::new())
+        } else {
+            serde_json::Value::String(val.to_string())
+        }
     }
 }

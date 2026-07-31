@@ -21,8 +21,6 @@ loco-rs = { version = "0.16" }
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
 items_after_statements = "allow"  # nursery lint; too strict for macro-heavy code
-missing_errors_doc = "allow"
-missing_panics_doc = "allow"
 module_name_repetitions = "allow"
 pedantic = { level = "deny", priority = -1 }
 

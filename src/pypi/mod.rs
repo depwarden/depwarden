@@ -242,6 +242,12 @@ struct ReleaseFile {
 /// Fetch the simple index for `package` from `base_url`.
 ///
 /// Pass `accept_json = true` to request PEP 691 JSON; `false` for legacy HTML.
+///
+/// # Errors
+///
+/// Returns [`PypiError::NotFound`] on a 404, [`PypiError::UnexpectedStatus`]
+/// on any other non-success status, [`PypiError::Http`] if the request or body
+/// read fails, and [`PypiError::Json`] if a PEP 691 JSON body fails to parse.
 pub async fn fetch_simple_index(
     client: &Client,
     target: &UpstreamRef<'_>,
@@ -281,6 +287,13 @@ pub async fn fetch_simple_index(
 /// Fetch upload times for all releases of `package`.
 ///
 /// Returns a map of `version -> earliest upload time`.
+///
+/// # Errors
+///
+/// Returns [`PypiError::NotFound`] on a 404, [`PypiError::UnexpectedStatus`]
+/// on any other non-success status, [`PypiError::Http`] if the request or body
+/// read fails, [`PypiError::Json`] if the JSON body fails to parse, and
+/// [`PypiError::DateTime`] if an upload timestamp cannot be parsed.
 pub async fn fetch_upload_times(
     client: &Client,
     target: &UpstreamRef<'_>,

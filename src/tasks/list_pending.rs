@@ -45,6 +45,18 @@ pub struct PendingRow {
 ///
 /// If `delay_days` is 0 every version is immediately available; this function
 /// returns an empty list in that case.
+///
+/// # Errors
+///
+/// Returns the `SeaORM` `DbErr` if the `package_versions` query or any
+/// per-package `find_approved` query fails.
+///
+/// # Panics
+///
+/// Panics if a pending version's deadline is not in the future when computing
+/// `days_remaining`. This cannot happen in practice: the query only returns
+/// rows whose `uploaded_at > cutoff`, so `deadline > now` always holds and the
+/// `Duration::to_std()` conversion never fails.
 pub async fn pending_versions(
     db: &sea_orm::DatabaseConnection,
     delay_days: u32,

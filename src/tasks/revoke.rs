@@ -27,6 +27,10 @@ pub struct Revoke;
 /// `(package, version)` pair are deleted. When `version` is `None`, **every**
 /// approval row for the package is deleted — a convenience "revoke all".
 /// Returns the number of rows deleted.
+///
+/// # Errors
+///
+/// Returns the `SeaORM` `DbErr` if the DELETE query fails.
 pub async fn delete_approval(
     db: &sea_orm::DatabaseConnection,
     package: &str,

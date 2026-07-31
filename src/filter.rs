@@ -64,6 +64,12 @@ pub struct FilterEnv<'a> {
 /// (safe default) and the error is logged but not propagated.
 ///
 /// Files whose version cannot be parsed are **always** included.
+///
+/// # Errors
+///
+/// Returns [`FilterError::Database`] if any DB query used to resolve cached
+/// upload times or manual approvals fails. The lazy upstream upload-time fetch
+/// failing does **not** error (it is logged and treated as "not approved").
 pub async fn filter_index(
     env: FilterEnv<'_>,
     index: SimpleIndex,
@@ -214,6 +220,12 @@ async fn fetch_and_persist_missing(
 /// calling [`pypi::fetch_upload_times`].  If that call fails the unknown
 /// versions are treated as *not approved* (safe default) and the error is
 /// logged but not propagated.
+///
+/// # Errors
+///
+/// Returns [`FilterError::Database`] if any DB query used to resolve cached
+/// upload times or manual approvals fails. The lazy upstream upload-time fetch
+/// failing does **not** error (it is logged and treated as "not approved").
 pub async fn approved_versions(
     env: FilterEnv<'_>,
     versions: &[&str],

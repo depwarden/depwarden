@@ -38,6 +38,11 @@ pub struct HttpClient(pub reqwest::Client);
 /// Proxy the `PyPI` root simple index to the caller without filtering.
 ///
 /// The response body and `Content-Type` are forwarded verbatim from upstream.
+///
+/// # Errors
+///
+/// Returns a `loco_rs::Error::Message` if the upstream request fails to send
+/// or the response body cannot be read.
 pub async fn root_index(
     State(ctx): State<AppContext>,
     SharedStore(config): SharedStore<ProxyConfig>,
@@ -90,6 +95,13 @@ pub async fn root_index(
 /// 2. Fetch the index from upstream via [`fetch_simple_index`].
 /// 3. Apply the approval filter via [`filter_index`].
 /// 4. Return 404 if no files survive; otherwise serialise and respond.
+///
+/// # Errors
+///
+/// Returns a `loco_rs::Error::Message` if the upstream index fetch fails with
+/// any [`PypiError`] other than `NotFound` (which is mapped to a 404
+/// response), or if the approval [`filter_index`] step returns a
+/// [`FilterError`].
 pub async fn package_index(
     State(ctx): State<AppContext>,
     SharedStore(config): SharedStore<ProxyConfig>,

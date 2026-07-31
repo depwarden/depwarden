@@ -6,6 +6,11 @@ use sea_orm::{ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, Quer
 /// Insert a new `package_versions` row.
 ///
 /// Returns the inserted `Model`.
+///
+/// # Errors
+///
+/// Returns the `SeaORM` `DbErr` if the INSERT fails (e.g. a `(package, version)`
+/// unique-constraint violation or any other database error).
 pub async fn insert(
     db: &sea_orm::DatabaseConnection,
     package: &str,
@@ -23,6 +28,10 @@ pub async fn insert(
 }
 
 /// Find a row by `(package, version)`.
+///
+/// # Errors
+///
+/// Returns the `SeaORM` `DbErr` if the SELECT query fails.
 pub async fn find_by_package_version(
     db: &sea_orm::DatabaseConnection,
     package: &str,
@@ -44,6 +53,10 @@ pub async fn find_by_package_version(
 ///
 /// An empty `versions` slice short-circuits to an empty map without touching
 /// the database.
+///
+/// # Errors
+///
+/// Returns the `SeaORM` `DbErr` if the SELECT query fails.
 // Concrete `HashMap<_, _>` return type is the simplest shape for callers
 // (`filter.rs`, `list_pending.rs`) that just need lookups; genericizing over
 pub async fn find_upload_times(

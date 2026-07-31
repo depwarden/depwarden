@@ -20,6 +20,11 @@ pub struct NewApproval<'a> {
 /// Insert a new `package_approvals` row from a [`NewApproval`].
 ///
 /// Returns the inserted `Model`.
+///
+/// # Errors
+///
+/// Returns the `SeaORM` `DbErr` if the INSERT fails (e.g. a `(package, version)`
+/// unique-constraint violation or any other database error).
 pub async fn insert(
     db: &sea_orm::DatabaseConnection,
     approval: NewApproval<'_>,
@@ -36,6 +41,10 @@ pub async fn insert(
 }
 
 /// Find all approvals for a given package (any version).
+///
+/// # Errors
+///
+/// Returns the `SeaORM` `DbErr` if the SELECT query fails.
 pub async fn find_by_package(
     db: &sea_orm::DatabaseConnection,
     package: &str,
@@ -55,6 +64,10 @@ pub async fn find_by_package(
 ///
 /// An empty `versions` slice short-circuits to an empty set without touching
 /// the database.
+///
+/// # Errors
+///
+/// Returns the `SeaORM` `DbErr` if the SELECT query fails.
 // Concrete `HashSet<_>` return type is the simplest shape for callers
 // (`filter.rs`, `list_pending.rs`) that just need membership checks;
 pub async fn find_approved(
