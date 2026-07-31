@@ -1,0 +1,52 @@
+src/tasks/approve.rs
+  s_b2cf63863fefe7::t_f5b5f87836aab7 64-66,68-69
+  s_b2cf63863fefe7::t_1db01a7b06188e 28,67
+  s_b2cf63863fefe7::t_8fad359730303b 25-27
+src/controllers/simple.rs
+  s_b2cf63863fefe7::t_16497a359d68bd 41-45
+  s_b2cf63863fefe7::t_64b112c24a4fd2 98-104
+src/models/package_versions.rs
+  s_b2cf63863fefe7::t_e92b32c9a20e2c 56-58
+  s_b2cf63863fefe7::t_a62e3388ab5144 9-11,13
+  s_b2cf63863fefe7::t_1db01a7b06188e 12,34,59
+  s_b2cf63863fefe7::t_8e9dd4cb1f7df4 31-33
+src/tasks/revoke.rs
+  s_b2cf63863fefe7::t_fe461cee79462b 30-32
+  s_b2cf63863fefe7::t_1db01a7b06188e 33
+src/config.rs
+  s_b2cf63863fefe7::t_9b5577a34b094e 47-52
+  s_b2cf63863fefe7::t_1c75849c44a4a0 193-194,197-201
+  s_b2cf63863fefe7::t_41cec05077ed04 206-215
+AGENTS.md
+  s_b2cf63863fefe7::t_386c8a97d8958f 9-10
+src/filter.rs
+  s_b2cf63863fefe7::t_3bf5faf311c139 67-72
+  s_b2cf63863fefe7::t_b6cac1c97416f7 223-228
+src/pypi/mod.rs
+  s_b2cf63863fefe7::t_fd42ca64ee2a7c 245-250
+  s_b2cf63863fefe7::t_bd6f5cd4925b60 290-296
+src/tasks/list_pending.rs
+  s_b2cf63863fefe7::t_1db01a7b06188e 51
+  s_b2cf63863fefe7::t_0f72dfceb65697 48-50,52-59
+src/models/package_approvals.rs
+  s_b2cf63863fefe7::t_a76e6f3ebd676e 23-25,27
+  s_b2cf63863fefe7::t_1db01a7b06188e 26,47,70
+  s_b2cf63863fefe7::t_970e5e7ed94d79 44-46
+  s_b2cf63863fefe7::t_ad3d5c577a0293 67-69
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "9bcbd8cf8ded7504deb0fb0defa60aacf2d7f410",
+  "prompts": {},
+  "sessions": {
+    "s_b2cf63863fefe7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "673a295f-d170-4456-a0eb-6fd72eff0c22",
+        "model": "claude-opus-4-8"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    }
+  }
+}
