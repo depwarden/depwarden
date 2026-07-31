@@ -53,8 +53,20 @@ no-clippy-allow:
       exit 1
     fi
 
+# Forbid setting individual clippy lints to "allow" in [workspace.lints.clippy]
+no-clippy-lint-carveout:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    section=$(awk '/^\[workspace\.lints\.clippy\]/{f=1;next} /^\[/{f=0} f' Cargo.toml)
+    hits=$(printf '%s\n' "$section" | grep -nE '=[[:space:]]*"allow"|level[[:space:]]*=[[:space:]]*"allow"' || true)
+    if [ -n "$hits" ]; then
+      echo "$hits" >&2
+      echo "error: individual clippy lints must not be set to \"allow\" in [workspace.lints.clippy] — fix the code instead of silencing the lint." >&2
+      exit 1
+    fi
+
 # Run everything: fmt, lint, test
-check: fmt-check no-clippy-allow lint test
+check: fmt-check no-clippy-allow no-clippy-lint-carveout lint test
 
 # ── Build ──────────────────────────────────────────────────────────────────────
 

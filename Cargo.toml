@@ -11,17 +11,12 @@ default-run = "depwarden-cli"
 [workspace.dependencies]
 loco-rs = { version = "0.16" }
 
-# Deny the three main Clippy groups for maximum strictness across every
-# workspace crate and all their targets (lib, binaries, tests, examples).
-# Each member opts in via `[lints] workspace = true`.
-# Specific lints that are unavoidable in a Loco project are carved out as
-# "allow" here; per-module overrides (e.g. in test blocks) stay in-source.
-# priority = -1 so individual lint allows (e.g. module_name_repetitions) can
-# override the group without triggering lint_groups_priority.
+# Deny the `all` and `pedantic` Clippy groups for maximum strictness across
+# every workspace crate and all their targets (lib, binaries, tests, examples).
+# Each member opts in via `[lints] workspace = true`. priority = -1 keeps the
+# group denials overridable without tripping clippy::lint_groups_priority.
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
-items_after_statements = "allow"
-module_name_repetitions = "allow"
 pedantic = { level = "deny", priority = -1 }
 
 # Forbid `unsafe` across every workspace crate and all their targets

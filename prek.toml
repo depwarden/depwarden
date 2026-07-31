@@ -114,6 +114,15 @@ hooks = [
     verbose = true
   },
   {
+    id = "no-clippy-lint-carveout",
+    name = "no clippy lint carve-outs in Cargo.toml",
+    entry = "just no-clippy-lint-carveout",
+    language = "system",
+    pass_filenames = false,
+    files = '^Cargo\.toml$',
+    verbose = true
+  },
+  {
     id = "cargo-test",
     name = "cargo test",
     entry = "just test",
