@@ -1,0 +1,23 @@
+AGENTS.md
+  s_b2cf63863fefe7::t_639068eb99d096 51-68,72-74,91-96
+justfile
+  s_b2cf63863fefe7::t_1c41cfc83a7065 45-55,57
+prek.toml
+  s_b2cf63863fefe7::t_7ff0d98d2a3896 107-115
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "87f0dc699d21c8f62e745a632702c61822f9e52b",
+  "prompts": {},
+  "sessions": {
+    "s_b2cf63863fefe7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "673a295f-d170-4456-a0eb-6fd72eff0c22",
+        "model": "claude-opus-4-8"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    }
+  }
+}
