@@ -1,0 +1,24 @@
+prek.toml
+  s_b2cf63863fefe7::t_b70f23472f167a 117-124
+  s_b2cf63863fefe7::t_6a0ea876508415 116
+Cargo.toml
+  s_b2cf63863fefe7::t_f85250f206c3db 14-17
+justfile
+  s_b2cf63863fefe7::t_936d3e18ac3036 56-67,69
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "f39a8bdb7d1af2679f6dc565730596447dcb280a",
+  "prompts": {},
+  "sessions": {
+    "s_b2cf63863fefe7": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "673a295f-d170-4456-a0eb-6fd72eff0c22",
+        "model": "claude-opus-4-8"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    }
+  }
+}
