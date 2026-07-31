@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
-use reqwest::{Client, StatusCode};
+use reqwest::{Client, StatusCode, Url};
 use scraper::{Html, Selector};
 use serde::Deserialize;
 use thiserror::Error;
@@ -61,6 +61,79 @@ pub type Result<T> = std::result::Result<T, PypiError>;
 // Public data types
 // ---------------------------------------------------------------------------
 
+/// A reference to one package on an upstream registry: the registry base URL
+/// plus the (not-yet-encoded) package name. Groups the two values that every
+/// upstream request needs so they travel together as one domain value instead
+/// of as a pair of loose, interchangeable strings.
+#[derive(Debug, Clone, Copy)]
+pub struct UpstreamRef<'a> {
+    pub base_url: &'a str,
+    pub package: &'a str,
+}
+
+/// One concrete upstream endpoint for a package: which path family to hit
+/// (`/simple/{package}/` vs `/pypi/{package}/json`) bundled with the
+/// [`UpstreamRef`] it targets. Replaces the former stringly-typed
+/// `prefix`/`suffix` URL parts and the loose `url`/`package` pair that the
+/// request helper used to take — the endpoint now *is* the request target, so
+/// it can derive its own URL and `Accept` header without any of those escaping
+/// as free string arguments.
+#[derive(Debug, Clone, Copy)]
+enum Endpoint<'a> {
+    /// The PEP 503 / PEP 691 simple index. `accept_json` selects the JSON
+    /// (`true`) vs HTML (`false`) representation via the `Accept` header.
+    SimpleIndex {
+        target: UpstreamRef<'a>,
+        accept_json: bool,
+    },
+    /// The legacy `/pypi/{package}/json` release-metadata endpoint.
+    ReleaseInfo { target: UpstreamRef<'a> },
+}
+
+impl<'a> Endpoint<'a> {
+    /// The package this endpoint targets.
+    const fn target(&self) -> &UpstreamRef<'a> {
+        match self {
+            Self::SimpleIndex { target, .. } | Self::ReleaseInfo { target } => target,
+        }
+    }
+
+    /// Build the upstream URL, carrying the package as a single percent-encoded
+    /// path segment (`{base}/{prefix}/{package}/{suffix}`). Encoding always
+    /// escapes `/` and `%`, so a package name can never smuggle an extra path
+    /// segment upstream. The assembled string is a valid absolute URL by
+    /// construction (a valid base plus a percent-encoded segment).
+    fn url(&self) -> Url {
+        let (target, prefix, suffix) = match self {
+            Self::SimpleIndex { target, .. } => (target, "simple", ""),
+            Self::ReleaseInfo { target } => (target, "pypi", "json"),
+        };
+        let encoded = utf8_percent_encode(target.package, PACKAGE_PATH_SEGMENT);
+        let raw = format!(
+            "{}/{}/{}/{}",
+            target.base_url.trim_end_matches('/'),
+            prefix,
+            encoded,
+            suffix
+        );
+        Url::parse(&raw).expect("valid upstream URL from a valid base and encoded segment")
+    }
+
+    /// The `Accept` header to send, if any. Only the simple index negotiates a
+    /// representation; the JSON endpoint sends none.
+    const fn accept(&self) -> Option<&'static str> {
+        match self {
+            Self::SimpleIndex {
+                accept_json: true, ..
+            } => Some("application/vnd.pypi.simple.v1+json"),
+            Self::SimpleIndex {
+                accept_json: false, ..
+            } => Some("text/html"),
+            Self::ReleaseInfo { .. } => None,
+        }
+    }
+}
+
 /// A single file listed in a simple index.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageFile {
@@ -108,12 +181,7 @@ impl SimpleIndex {
             parts.next(); // distribution
             let version = parts.next()?;
             Some(version.to_string())
-        } else if let Some(stem) = filename
-            .strip_suffix(".tar.gz")
-            .or_else(|| filename.strip_suffix(".zip"))
-            .or_else(|| filename.strip_suffix(".tar.bz2"))
-            .or_else(|| filename.strip_suffix(".tgz"))
-        {
+        } else if let Some(stem) = strip_sdist_suffix(filename) {
             // sdist: {name}-{version}.ext  – version is everything after the last '-'
             let pos = stem.rfind('-')?;
             Some(stem[pos + 1..].to_string())
@@ -121,6 +189,14 @@ impl SimpleIndex {
             None
         }
     }
+}
+
+/// Strip a recognized sdist archive suffix, returning the `{name}-{version}`
+/// stem, or `None` if `filename` has none of the known sdist extensions.
+fn strip_sdist_suffix(filename: &str) -> Option<&str> {
+    [".tar.gz", ".zip", ".tar.bz2", ".tgz"]
+        .iter()
+        .find_map(|suffix| filename.strip_suffix(suffix))
 }
 
 // ---------------------------------------------------------------------------
@@ -168,42 +244,14 @@ struct ReleaseFile {
 /// Pass `accept_json = true` to request PEP 691 JSON; `false` for legacy HTML.
 pub async fn fetch_simple_index(
     client: &Client,
-    base_url: &str,
-    package: &str,
+    target: &UpstreamRef<'_>,
     accept_json: bool,
 ) -> Result<SimpleIndex> {
-    let url = format!(
-        "{}/simple/{}/",
-        base_url.trim_end_matches('/'),
-        utf8_percent_encode(package, PACKAGE_PATH_SEGMENT)
-    );
-
-    let accept = if accept_json {
-        "application/vnd.pypi.simple.v1+json"
-    } else {
-        "text/html"
+    let endpoint = Endpoint::SimpleIndex {
+        target: *target,
+        accept_json,
     };
-
-    let response = client
-        .get(&url)
-        .header(reqwest::header::ACCEPT, accept)
-        .send()
-        .await?;
-
-    match response.status() {
-        StatusCode::NOT_FOUND => {
-            return Err(PypiError::NotFound {
-                package: package.to_string(),
-            })
-        }
-        s if !s.is_success() => {
-            return Err(PypiError::UnexpectedStatus {
-                status: s.as_u16(),
-                url,
-            })
-        }
-        _ => {}
-    }
+    let response = get_checked(client, &endpoint).await?;
 
     let content_type = response
         .headers()
@@ -235,55 +283,61 @@ pub async fn fetch_simple_index(
 /// Returns a map of `version -> earliest upload time`.
 pub async fn fetch_upload_times(
     client: &Client,
-    base_url: &str,
-    package: &str,
+    target: &UpstreamRef<'_>,
 ) -> Result<HashMap<String, DateTime<Utc>>> {
-    let url = format!(
-        "{}/pypi/{}/json",
-        base_url.trim_end_matches('/'),
-        utf8_percent_encode(package, PACKAGE_PATH_SEGMENT)
-    );
-
-    let response = client.get(&url).send().await?;
-
-    match response.status() {
-        StatusCode::NOT_FOUND => {
-            return Err(PypiError::NotFound {
-                package: package.to_string(),
-            })
-        }
-        s if !s.is_success() => {
-            return Err(PypiError::UnexpectedStatus {
-                status: s.as_u16(),
-                url,
-            })
-        }
-        _ => {}
-    }
+    let endpoint = Endpoint::ReleaseInfo { target: *target };
+    let response = get_checked(client, &endpoint).await?;
 
     let body = response.text().await?;
     let parsed: PypiJsonResponse = serde_json::from_str(&body)?;
 
     let mut result = HashMap::new();
-
     for (version, files) in parsed.releases {
-        if files.is_empty() {
-            continue;
+        // Releases with no files carry no upload time and are skipped.
+        if let Some(earliest) = earliest_upload_time(&files)? {
+            result.insert(version, earliest);
         }
-        let mut earliest: Option<DateTime<Utc>> = None;
-        for file in &files {
-            let dt = parse_upload_time(&file.upload_time_iso_8601)?;
-            match &earliest {
-                None => earliest = Some(dt),
-                Some(prev) if dt < *prev => earliest = Some(dt),
-                _ => {}
-            }
-        }
-        // SAFETY: files is non-empty (guarded above), so earliest is always Some.
-        result.insert(version, earliest.unwrap());
     }
 
     Ok(result)
+}
+
+/// Issue the `GET` for `endpoint` — sending its `Accept` header when it has one
+/// — and map non-success statuses to typed errors: 404 to
+/// [`PypiError::NotFound`], any other non-2xx to [`PypiError::UnexpectedStatus`].
+/// Shared by both fetchers so the status handling stays identical.
+async fn get_checked(client: &Client, endpoint: &Endpoint<'_>) -> Result<reqwest::Response> {
+    let url = endpoint.url();
+    let mut request = client.get(url.clone());
+    if let Some(accept) = endpoint.accept() {
+        request = request.header(reqwest::header::ACCEPT, accept);
+    }
+    let response = request.send().await?;
+
+    match response.status() {
+        StatusCode::NOT_FOUND => Err(PypiError::NotFound {
+            package: endpoint.target().package.to_string(),
+        }),
+        s if !s.is_success() => Err(PypiError::UnexpectedStatus {
+            status: s.as_u16(),
+            url: url.to_string(),
+        }),
+        _ => Ok(response),
+    }
+}
+
+/// Earliest upload time among a release's files, or `None` when the release
+/// lists no files. Propagates a [`PypiError::DateTime`] if any timestamp fails
+/// to parse.
+fn earliest_upload_time(files: &[ReleaseFile]) -> Result<Option<DateTime<Utc>>> {
+    let mut earliest: Option<DateTime<Utc>> = None;
+    for file in files {
+        let dt = parse_upload_time(&file.upload_time_iso_8601)?;
+        if earliest.is_none_or(|prev| dt < prev) {
+            earliest = Some(dt);
+        }
+    }
+    Ok(earliest)
 }
 
 // ---------------------------------------------------------------------------
@@ -376,265 +430,166 @@ fn parse_upload_time(s: &str) -> Result<DateTime<Utc>> {
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-// mockito's `Mock` communicates back to the `Server` via an internal channel
-// for `assert_async()`, so `server` must live until after all assertions.
-// Early-dropping it (as `significant_drop_tightening` suggests) shuts down
-// that channel and panics.  The lint is correct in principle but inapplicable
-// to this specific mockito usage pattern.
-#[allow(clippy::significant_drop_tightening)]
 mod tests {
+    // Test strategy for this module. Pure parsers (`version_from_filename`,
+    // `parse_html_simple_index`, `parse_pep691_json`, `parse_upload_time`) are
+    // driven by table-of-cases tests that compare a whole constructed value at
+    // once, so each covers many branches without a long run of asserts. The two
+    // network fetchers are exercised against a `mockito` upstream via the shared
+    // `Stub`/`stub_get` helpers, covering content-type routing, every typed
+    // error, reserved-character percent-encoding, and transport failures.
     use super::*;
 
     // -- version_from_filename -----------------------------------------------
 
     #[test]
-    fn version_from_wheel_simple() {
-        assert_eq!(
-            SimpleIndex::version_from_filename("requests-2.32.0-py3-none-any.whl"),
-            Some("2.32.0".to_string())
-        );
-    }
-
-    #[test]
-    fn version_from_wheel_with_build_tag() {
-        // Build tag between version and python tag: name-ver-build-py-abi-plat.whl
-        // The spec says version is always index 1 (0-based) in the '-' split.
-        assert_eq!(
-            SimpleIndex::version_from_filename("package-1.0.0-1-py3-none-any.whl"),
-            Some("1.0.0".to_string())
-        );
-    }
-
-    #[test]
-    fn version_from_sdist_tar_gz() {
-        assert_eq!(
-            SimpleIndex::version_from_filename("requests-2.32.0.tar.gz"),
-            Some("2.32.0".to_string())
-        );
-    }
-
-    #[test]
-    fn version_from_sdist_zip() {
-        assert_eq!(
-            SimpleIndex::version_from_filename("Django-5.0.1.zip"),
-            Some("5.0.1".to_string())
-        );
-    }
-
-    #[test]
-    fn version_from_sdist_tar_bz2() {
-        assert_eq!(
-            SimpleIndex::version_from_filename("numpy-1.26.4.tar.bz2"),
-            Some("1.26.4".to_string())
-        );
-    }
-
-    #[test]
-    fn version_from_unknown_extension_returns_none() {
-        assert_eq!(SimpleIndex::version_from_filename("something.rpm"), None);
-    }
-
-    #[test]
-    fn version_from_empty_string_returns_none() {
-        assert_eq!(SimpleIndex::version_from_filename(""), None);
-    }
-
-    // Regression test: an uppercase `.WHL` extension is recognized as a wheel
-    // by the case-insensitive `is_whl` check, and the version must still be
-    // extracted correctly (previously the case-sensitive `strip_suffix(".whl")`
-    // disagreed with that check and silently returned `None` for such files).
-    #[test]
-    fn version_from_wheel_uppercase_ext_extracts_version() {
-        assert_eq!(
-            SimpleIndex::version_from_filename("pkg-1.0.0-py3-none-any.WHL"),
-            Some("1.0.0".to_string())
-        );
-    }
-
-    // Exercises the None arm of `parts.next()?`:
-    // after stripping ".whl" the stem contains no '-' so the second `splitn`
-    // part is absent.
-    #[test]
-    fn version_from_wheel_no_dash_returns_none() {
-        assert_eq!(SimpleIndex::version_from_filename("nodash.whl"), None);
-    }
-
-    // Exercises the None arm of `stem.rfind('-')?`:
-    // the file is a valid ".tar.gz" but the stem has no '-'.
-    #[test]
-    fn version_from_sdist_no_dash_in_stem_returns_none() {
-        assert_eq!(SimpleIndex::version_from_filename("nodash.tar.gz"), None);
-    }
-
-    // Exercises the `.tgz` suffix branch.
-    #[test]
-    fn version_from_sdist_tgz() {
-        assert_eq!(
-            SimpleIndex::version_from_filename("mylib-1.2.3.tgz"),
-            Some("1.2.3".to_string())
-        );
-    }
-
-    #[test]
-    fn version_from_filename_with_pre_release() {
-        assert_eq!(
-            SimpleIndex::version_from_filename("mylib-1.0.0b2.tar.gz"),
-            Some("1.0.0b2".to_string())
-        );
-    }
-
-    #[test]
-    fn version_from_filename_with_epoch() {
-        assert_eq!(
-            SimpleIndex::version_from_filename("mylib-1!2.3.tar.gz"),
-            Some("1!2.3".to_string())
-        );
+    fn version_from_filename_cases() {
+        // Each case pins one behavior of `version_from_filename`; the trailing
+        // comment names the branch it exercises.
+        let cases = [
+            ("requests-2.32.0-py3-none-any.whl", Some("2.32.0")), // wheel: version is 2nd part
+            ("package-1.0.0-1-py3-none-any.whl", Some("1.0.0")),  // wheel with build tag
+            ("pkg-1.0.0-py3-none-any.WHL", Some("1.0.0")),        // uppercase .WHL still a wheel
+            ("nodash.whl", None), // wheel, no '-' → parts.next()? None
+            ("requests-2.32.0.tar.gz", Some("2.32.0")), // sdist .tar.gz
+            ("Django-5.0.1.zip", Some("5.0.1")), // sdist .zip
+            ("numpy-1.26.4.tar.bz2", Some("1.26.4")), // sdist .tar.bz2
+            ("mylib-1.2.3.tgz", Some("1.2.3")), // sdist .tgz
+            ("mylib-1.0.0b2.tar.gz", Some("1.0.0b2")), // pre-release version
+            ("mylib-1!2.3.tar.gz", Some("1!2.3")), // epoch in version
+            ("nodash.tar.gz", None), // sdist, no '-' → rfind('-')? None
+            ("something.rpm", None), // unknown extension
+            ("", None),           // empty string
+        ];
+        for (filename, expected) in cases {
+            assert_eq!(
+                SimpleIndex::version_from_filename(filename),
+                expected.map(str::to_string),
+                "filename: {filename:?}"
+            );
+        }
     }
 
     // -- HTML parsing --------------------------------------------------------
 
     #[test]
-    fn parse_html_extracts_files() {
-        let html = r#"<!DOCTYPE html>
-<html>
-  <head><title>Links for requests</title></head>
-  <body>
-    <h1>Links for requests</h1>
-    <a href="/packages/requests-2.31.0.tar.gz#sha256=abc123"
-       data-requires-python=">=3.7">requests-2.31.0.tar.gz</a>
-    <a href="/packages/requests-2.32.0-py3-none-any.whl#sha256=def456"
-       data-requires-python=">=3.8">requests-2.32.0-py3-none-any.whl</a>
-    <a href="/packages/requests-2.32.0.tar.gz#sha256=ghi789"
-       data-requires-python=">=3.8">requests-2.32.0.tar.gz</a>
-  </body>
-</html>"#;
-
-        let index = parse_html_simple_index(html);
-        assert_eq!(index.files.len(), 3);
-
-        let first = &index.files[0];
-        assert_eq!(first.filename, "requests-2.31.0.tar.gz");
-        assert_eq!(first.url, "/packages/requests-2.31.0.tar.gz#sha256=abc123");
-        assert_eq!(
-            first.hashes.get("sha256").map(String::as_str),
-            Some("abc123")
-        );
-        assert_eq!(first.requires_python, Some(">=3.7".to_string()));
-        assert!(!first.yanked);
-
-        let second = &index.files[1];
-        assert_eq!(second.filename, "requests-2.32.0-py3-none-any.whl");
-        assert_eq!(second.requires_python, Some(">=3.8".to_string()));
-    }
-
-    #[test]
-    fn parse_html_yanked_file() {
+    fn parse_html_simple_index_cases() {
+        // One document exercising every branch of the anchor filter_map:
+        // - a file with hash fragment, `data-requires-python`, not yanked
+        // - a yanked file (`data-yanked`) with no hash and no requires-python
+        // - an `<a>` with no href           → `attr("href")?` returns None
+        // - a directory link ending in '/'  → empty filename → `return None`
+        // - a file with neither requires-python nor a hash fragment
         let html = r#"<!DOCTYPE html><html><body>
+<a href="/packages/requests-2.31.0.tar.gz#sha256=abc123" data-requires-python=">=3.7">requests-2.31.0.tar.gz</a>
 <a href="/packages/bad-1.0.0.tar.gz" data-yanked="security issue">bad-1.0.0.tar.gz</a>
-</body></html>"#;
-
-        let index = parse_html_simple_index(html);
-        assert_eq!(index.files.len(), 1);
-        assert!(index.files[0].yanked);
-    }
-
-    #[test]
-    fn parse_html_no_requires_python() {
-        let html = r#"<!DOCTYPE html><html><body>
+<a>no href at all</a>
+<a href="/packages/">directory link</a>
 <a href="/packages/old-1.0.0.tar.gz">old-1.0.0.tar.gz</a>
 </body></html>"#;
 
-        let index = parse_html_simple_index(html);
-        assert_eq!(index.files[0].requires_python, None);
-        // No `#<algo>=<hex>` fragment → no hashes.
-        assert!(index.files[0].hashes.is_empty());
-    }
+        // The href-less anchor and the directory link are both skipped; the
+        // three surviving files are compared whole (every field at once).
+        let expected = vec![
+            // hash fragment + `data-requires-python`, not yanked
+            PackageFile {
+                filename: "requests-2.31.0.tar.gz".to_string(),
+                url: "/packages/requests-2.31.0.tar.gz#sha256=abc123".to_string(),
+                requires_python: Some(">=3.7".to_string()),
+                yanked: false,
+                hashes: HashMap::from([("sha256".to_string(), "abc123".to_string())]),
+            },
+            // `data-yanked`, no hash, no requires-python
+            PackageFile {
+                filename: "bad-1.0.0.tar.gz".to_string(),
+                url: "/packages/bad-1.0.0.tar.gz".to_string(),
+                requires_python: None,
+                yanked: true,
+                hashes: HashMap::new(),
+            },
+            // neither requires-python nor a hash fragment
+            PackageFile {
+                filename: "old-1.0.0.tar.gz".to_string(),
+                url: "/packages/old-1.0.0.tar.gz".to_string(),
+                requires_python: None,
+                yanked: false,
+                hashes: HashMap::new(),
+            },
+        ];
+        assert_eq!(parse_html_simple_index(html).files, expected);
 
-    #[test]
-    fn parse_html_empty_body() {
-        let html = "<html><body></body></html>";
-        let index = parse_html_simple_index(html);
-        assert!(index.files.is_empty());
+        // A body with no anchors yields no files.
+        assert!(parse_html_simple_index("<html><body></body></html>")
+            .files
+            .is_empty());
     }
 
     // -- PEP 691 JSON parsing ------------------------------------------------
 
     #[test]
-    fn parse_pep691_extracts_files() {
+    fn parse_pep691_json_cases() {
+        // Covers requires-python present/absent, hashes present/empty, and every
+        // `yanked` encoding: reason string (yanked), `false`, `null`, and absent.
         let json = r#"{
   "meta": {"api-version": "1.0"},
   "name": "requests",
   "files": [
-    {
-      "filename": "requests-2.32.0.tar.gz",
-      "url": "https://files.pypi.org/packages/requests-2.32.0.tar.gz",
-      "hashes": {"sha256": "abc123"},
-      "requires_python": ">=3.8"
-    },
-    {
-      "filename": "requests-2.32.0-py3-none-any.whl",
-      "url": "https://files.pypi.org/packages/requests-2.32.0-py3-none-any.whl",
-      "hashes": {"sha256": "def456"},
-      "requires_python": ">=3.8",
-      "yanked": "accidental upload"
-    }
+    {"filename": "requests-2.32.0.tar.gz", "url": "https://files.pypi.org/packages/requests-2.32.0.tar.gz", "hashes": {"sha256": "abc123"}, "requires_python": ">=3.8"},
+    {"filename": "yanked-str.tar.gz", "url": "https://example.com/yanked-str.tar.gz", "hashes": {}, "yanked": "accidental upload"},
+    {"filename": "yanked-false.tar.gz", "url": "https://example.com/yanked-false.tar.gz", "hashes": {}, "yanked": false},
+    {"filename": "yanked-null.tar.gz", "url": "https://example.com/yanked-null.tar.gz", "hashes": {}, "yanked": null},
+    {"filename": "minimal.tar.gz", "url": "https://example.com/minimal.tar.gz", "hashes": {}}
   ]
 }"#;
 
-        let index = parse_pep691_json(json).unwrap();
-        assert_eq!(index.files.len(), 2);
+        // Every file compared whole, so each `yanked` encoding and the
+        // present/absent requires-python & hashes are all pinned at once.
+        let expected = vec![
+            PackageFile {
+                filename: "requests-2.32.0.tar.gz".to_string(),
+                url: "https://files.pypi.org/packages/requests-2.32.0.tar.gz".to_string(),
+                requires_python: Some(">=3.8".to_string()),
+                yanked: false,
+                hashes: HashMap::from([("sha256".to_string(), "abc123".to_string())]),
+            },
+            // reason string → yanked
+            PackageFile {
+                filename: "yanked-str.tar.gz".to_string(),
+                url: "https://example.com/yanked-str.tar.gz".to_string(),
+                requires_python: None,
+                yanked: true,
+                hashes: HashMap::new(),
+            },
+            // `false` → not yanked
+            PackageFile {
+                filename: "yanked-false.tar.gz".to_string(),
+                url: "https://example.com/yanked-false.tar.gz".to_string(),
+                requires_python: None,
+                yanked: false,
+                hashes: HashMap::new(),
+            },
+            // `null` → not yanked
+            PackageFile {
+                filename: "yanked-null.tar.gz".to_string(),
+                url: "https://example.com/yanked-null.tar.gz".to_string(),
+                requires_python: None,
+                yanked: false,
+                hashes: HashMap::new(),
+            },
+            // absent → not yanked, no requires-python, empty hashes
+            PackageFile {
+                filename: "minimal.tar.gz".to_string(),
+                url: "https://example.com/minimal.tar.gz".to_string(),
+                requires_python: None,
+                yanked: false,
+                hashes: HashMap::new(),
+            },
+        ];
+        assert_eq!(parse_pep691_json(json).unwrap().files, expected);
 
-        let first = &index.files[0];
-        assert_eq!(first.filename, "requests-2.32.0.tar.gz");
-        assert_eq!(
-            first.url,
-            "https://files.pypi.org/packages/requests-2.32.0.tar.gz"
-        );
-        assert_eq!(first.requires_python, Some(">=3.8".to_string()));
-        assert_eq!(
-            first.hashes.get("sha256").map(String::as_str),
-            Some("abc123")
-        );
-        assert!(!first.yanked);
-
-        let second = &index.files[1];
-        assert!(second.yanked);
-    }
-
-    #[test]
-    fn parse_pep691_minimal_file_entry() {
-        let json = r#"{"files": [{"filename": "pkg-1.0.tar.gz", "url": "https://example.com/pkg-1.0.tar.gz", "hashes": {}}]}"#;
-        let index = parse_pep691_json(json).unwrap();
-        assert_eq!(index.files.len(), 1);
-        assert_eq!(index.files[0].requires_python, None);
-        assert!(!index.files[0].yanked);
-        // Empty PEP 691 `hashes` object → empty map.
-        assert!(index.files[0].hashes.is_empty());
-    }
-
-    #[test]
-    fn parse_pep691_yanked_false_is_not_yanked() {
-        // PyPI returns `"yanked": false` for non-yanked files in its JSON API.
-        // This must NOT be treated as yanked — it's the real-world format.
-        let json = r#"{
-  "files": [
-    {"filename": "pkg-1.0.tar.gz", "url": "https://example.com/pkg-1.0.tar.gz", "hashes": {}, "yanked": false},
-    {"filename": "pkg-0.9.tar.gz", "url": "https://example.com/pkg-0.9.tar.gz", "hashes": {}, "yanked": "bad release"},
-    {"filename": "pkg-0.8.tar.gz", "url": "https://example.com/pkg-0.8.tar.gz", "hashes": {}, "yanked": null}
-  ]
-}"#;
-        let index = parse_pep691_json(json).unwrap();
-        assert!(!index.files[0].yanked, "yanked: false should not be yanked");
-        assert!(index.files[1].yanked, "yanked: string should be yanked");
-        assert!(!index.files[2].yanked, "yanked: null should not be yanked");
-    }
-
-    #[test]
-    fn parse_pep691_invalid_json_returns_error() {
-        let result = parse_pep691_json("{not valid json");
-        assert!(result.is_err());
-        assert!(result
-            .unwrap_err()
+        // Invalid JSON surfaces as a parse error.
+        let err = parse_pep691_json("{not valid json").unwrap_err();
+        assert!(err
             .to_string()
             .starts_with("Failed to parse JSON response:"));
     }
@@ -642,54 +597,49 @@ mod tests {
     // -- parse_upload_time ---------------------------------------------------
 
     #[test]
-    fn parse_upload_time_standard() {
+    fn parse_upload_time_cases() {
         let dt = parse_upload_time("2024-05-29T15:37:02.000000Z").unwrap();
         assert_eq!(dt.to_rfc3339(), "2024-05-29T15:37:02+00:00");
-    }
 
-    #[test]
-    fn parse_upload_time_invalid_returns_error() {
-        let result = parse_upload_time("not-a-date");
-        assert!(result.is_err());
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .starts_with("Failed to parse date-time"));
+        let err = parse_upload_time("not-a-date").unwrap_err();
+        assert!(err.to_string().starts_with("Failed to parse date-time"));
     }
 
     // -- HTTP integration tests (mockito) ------------------------------------
 
-    #[tokio::test]
-    async fn fetch_simple_index_html() {
-        let mut server = mockito::Server::new_async().await;
-        let mock = server
-            .mock("GET", "/simple/requests/")
-            .match_header("accept", "text/html")
-            .with_status(200)
-            .with_header("content-type", "text/html")
-            .with_body(
-                r#"<!DOCTYPE html><html><body>
-<a href="/packages/requests-2.32.0.tar.gz#sha256=abc" data-requires-python=">=3.8">requests-2.32.0.tar.gz</a>
-</body></html>"#,
-            )
-            .create_async()
-            .await;
-
-        let client = Client::new();
-        let index = fetch_simple_index(&client, &server.url(), "requests", false)
-            .await
-            .unwrap();
-
-        mock.assert_async().await;
-        assert_eq!(index.files.len(), 1);
-        assert_eq!(index.files[0].filename, "requests-2.32.0.tar.gz");
-        assert_eq!(index.files[0].requires_python, Some(">=3.8".to_string()));
+    /// Build an [`UpstreamRef`] for a test, borrowing the mock server URL.
+    fn upstream<'a>(base_url: &'a str, package: &'a str) -> UpstreamRef<'a> {
+        UpstreamRef { base_url, package }
     }
 
-    #[tokio::test]
-    async fn fetch_simple_index_pep691_json() {
-        let mut server = mockito::Server::new_async().await;
-        let body = r#"{
+    /// A `GET` stub for the mock upstream. `accept`/`content_type` are attached
+    /// only when set, so one helper covers every HTTP test's mock setup.
+    #[derive(Default)]
+    struct Stub<'a> {
+        path: &'a str,
+        accept: Option<&'a str>,
+        status: usize,
+        content_type: Option<&'a str>,
+        body: &'a str,
+    }
+
+    /// Register `stub` on `server` and return the created mock.
+    async fn stub_get(server: &mut mockito::Server, stub: &Stub<'_>) -> mockito::Mock {
+        let mut mock = server.mock("GET", stub.path).with_status(stub.status);
+        if let Some(accept) = stub.accept {
+            mock = mock.match_header("accept", accept);
+        }
+        if let Some(content_type) = stub.content_type {
+            mock = mock.with_header("content-type", content_type);
+        }
+        mock.with_body(stub.body).create_async().await
+    }
+
+    const HTML_ONE_FILE: &str = r#"<!DOCTYPE html><html><body>
+<a href="/packages/requests-2.32.0.tar.gz#sha256=abc" data-requires-python=">=3.8">requests-2.32.0.tar.gz</a>
+</body></html>"#;
+
+    const JSON_ONE_FILE: &str = r#"{
   "files": [
     {
       "filename": "requests-2.32.0.tar.gz",
@@ -699,138 +649,175 @@ mod tests {
     }
   ]
 }"#;
-        let mock = server
-            .mock("GET", "/simple/requests/")
-            .match_header("accept", "application/vnd.pypi.simple.v1+json")
-            .with_status(200)
-            .with_header("content-type", "application/vnd.pypi.simple.v1+json")
-            .with_body(body)
-            .create_async()
-            .await;
 
-        let client = Client::new();
-        let index = fetch_simple_index(&client, &server.url(), "requests", true)
-            .await
-            .unwrap();
-
-        mock.assert_async().await;
-        assert_eq!(index.files.len(), 1);
-        assert_eq!(index.files[0].filename, "requests-2.32.0.tar.gz");
+    /// The `Accept` header `fetch_simple_index` sends for a given `accept_json`.
+    fn expected_accept(accept_json: bool) -> &'static str {
+        if accept_json {
+            "application/vnd.pypi.simple.v1+json"
+        } else {
+            "text/html"
+        }
     }
 
-    // Regression test for the content-type routing bug: the PEP 691 HTML
-    // variant `application/vnd.pypi.simple.v1+html` is a superstring of
-    // `application/vnd.pypi.simple`, so a naive `.contains("application/vnd.pypi.simple")`
-    // check would wrongly route it to the JSON parser (which would then fail
-    // to parse the HTML body). It must be routed to the HTML parser.
+    // Content-type routing: an HTML content-type (`text/html` or the PEP 691
+    // `+html` variant, a superstring of `application/vnd.pypi.simple`) must use
+    // the HTML parser; a JSON content-type (the PEP 691 `+json` vendor type or
+    // generic `application/json`) must use the JSON parser. All four resolve to
+    // the same single-file index, and the `Accept` header must match the flag.
     #[tokio::test]
-    async fn fetch_simple_index_vnd_pypi_simple_html_uses_html_parser() {
-        let mut server = mockito::Server::new_async().await;
-        let mock = server
-            .mock("GET", "/simple/requests/")
-            .match_header("accept", "text/html")
-            .with_status(200)
-            .with_header("content-type", "application/vnd.pypi.simple.v1+html")
-            .with_body(
-                r#"<!DOCTYPE html><html><body>
-<a href="/packages/requests-2.32.0.tar.gz#sha256=abc" data-requires-python=">=3.8">requests-2.32.0.tar.gz</a>
-</body></html>"#,
+    async fn fetch_simple_index_routes_by_content_type() {
+        let cases = [
+            (false, "text/html", HTML_ONE_FILE),
+            (false, "application/vnd.pypi.simple.v1+html", HTML_ONE_FILE),
+            (true, "application/vnd.pypi.simple.v1+json", JSON_ONE_FILE),
+            (true, "application/json", JSON_ONE_FILE),
+        ];
+        for (accept_json, content_type, body) in cases {
+            let mut server = mockito::Server::new_async().await;
+            let mock = stub_get(
+                &mut server,
+                &Stub {
+                    path: "/simple/requests/",
+                    accept: Some(expected_accept(accept_json)),
+                    status: 200,
+                    content_type: Some(content_type),
+                    body,
+                },
             )
-            .create_async()
             .await;
 
-        let client = Client::new();
-        let index = fetch_simple_index(&client, &server.url(), "requests", false)
-            .await
-            .unwrap();
+            let client = Client::new();
+            let index =
+                fetch_simple_index(&client, &upstream(&server.url(), "requests"), accept_json)
+                    .await
+                    .unwrap();
 
-        mock.assert_async().await;
-        assert_eq!(index.files.len(), 1);
-        assert_eq!(index.files[0].filename, "requests-2.32.0.tar.gz");
+            mock.assert_async().await;
+            // Whole shape checked at once, including the version re-extracted
+            // from the parsed filename, so the file's version-extraction and
+            // fetch paths are exercised together by one case.
+            let file = &index.files[0];
+            let got = (
+                index.files.len(),
+                file.filename.as_str(),
+                file.requires_python.as_deref(),
+                SimpleIndex::version_from_filename(&file.filename),
+            );
+            assert_eq!(
+                got,
+                (
+                    1,
+                    "requests-2.32.0.tar.gz",
+                    Some(">=3.8"),
+                    Some("2.32.0".to_string())
+                ),
+                "content-type {content_type}"
+            );
+        }
     }
 
-    // A generic `application/json` content-type (not the PEP 691 vendor type)
-    // must also be routed to the JSON parser.
+    // Non-success upstream statuses map to typed errors: 404 → `NotFound`,
+    // any other non-2xx → `UnexpectedStatus`.
     #[tokio::test]
-    async fn fetch_simple_index_generic_application_json_uses_json_parser() {
-        let mut server = mockito::Server::new_async().await;
-        let body = r#"{
-  "files": [
+    async fn fetch_simple_index_error_statuses() {
+        let cases = [
+            (404, "Package not found (404):"),
+            (503, "Unexpected HTTP status 503"),
+        ];
+        for (status, prefix) in cases {
+            let mut server = mockito::Server::new_async().await;
+            let mock = stub_get(
+                &mut server,
+                &Stub {
+                    path: "/simple/broken/",
+                    status,
+                    body: "error body",
+                    ..Stub::default()
+                },
+            )
+            .await;
+
+            let client = Client::new();
+            let result =
+                fetch_simple_index(&client, &upstream(&server.url(), "broken"), false).await;
+
+            mock.assert_async().await;
+            assert!(result.unwrap_err().to_string().starts_with(prefix));
+        }
+    }
+
+    /// Run one encoded-path regression case: register `stub` on a fresh server,
+    /// invoke `fetch` (which resolves the package against the server URL and
+    /// returns whether the result was empty), assert the mock was hit and the
+    /// result was empty. Shared so both fetchers test identical encoding once.
+    async fn assert_reserved_chars_encoded<F, Fut>(stub: Stub<'_>, fetch: F)
+    where
+        F: FnOnce(Client, String) -> Fut,
+        Fut: std::future::Future<Output = bool>,
     {
-      "filename": "requests-2.32.0.tar.gz",
-      "url": "https://files.pypi.org/packages/requests-2.32.0.tar.gz",
-      "hashes": {"sha256": "abc"}
-    }
-  ]
-}"#;
-        let mock = server
-            .mock("GET", "/simple/requests/")
-            .match_header("accept", "application/vnd.pypi.simple.v1+json")
-            .with_status(200)
-            .with_header("content-type", "application/json")
-            .with_body(body)
-            .create_async()
-            .await;
-
-        let client = Client::new();
-        let index = fetch_simple_index(&client, &server.url(), "requests", true)
-            .await
-            .unwrap();
-
-        mock.assert_async().await;
-        assert_eq!(index.files.len(), 1);
-        assert_eq!(index.files[0].filename, "requests-2.32.0.tar.gz");
-    }
-
-    #[tokio::test]
-    async fn fetch_simple_index_404_returns_not_found() {
         let mut server = mockito::Server::new_async().await;
-        let mock = server
-            .mock("GET", "/simple/no-such-package/")
-            .with_status(404)
-            .with_body("Not Found")
-            .create_async()
-            .await;
+        let mock = stub_get(&mut server, &stub).await;
 
-        let client = Client::new();
-        let result = fetch_simple_index(&client, &server.url(), "no-such-package", false).await;
+        let is_empty = fetch(Client::new(), server.url()).await;
 
         mock.assert_async().await;
-        assert!(result.is_err());
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .starts_with("Package not found (404):"));
+        assert!(is_empty);
     }
 
     // Regression test for B1: a package name containing a reserved character
     // (here a literal `/`) must be percent-encoded before being interpolated
-    // into the upstream URL, so it cannot introduce an extra path segment.
-    // Without encoding this would request `/simple/foo/bar/` upstream instead
-    // of the intended single-segment path.
+    // into either upstream URL, so it cannot introduce an extra path segment.
+    // Without encoding this would request `/simple/foo/bar/` (or
+    // `/pypi/foo/bar/json`) upstream instead of the intended single segment.
     #[tokio::test]
-    async fn fetch_simple_index_percent_encodes_reserved_chars_in_package() {
-        let mut server = mockito::Server::new_async().await;
-        let mock = server
-            .mock("GET", "/simple/foo%2Fbar/")
-            .match_header("accept", "text/html")
-            .with_status(200)
-            .with_header("content-type", "text/html")
-            .with_body("<!DOCTYPE html><html><body></body></html>")
-            .create_async()
-            .await;
+    async fn fetchers_percent_encode_reserved_chars_in_package() {
+        // fetch_simple_index → the encoded `/simple/foo%2Fbar/` path.
+        assert_reserved_chars_encoded(
+            Stub {
+                path: "/simple/foo%2Fbar/",
+                status: 200,
+                content_type: Some("text/html"),
+                body: "<!DOCTYPE html><html><body></body></html>",
+                ..Stub::default()
+            },
+            |client, url| async move {
+                fetch_simple_index(&client, &upstream(&url, "foo/bar"), false)
+                    .await
+                    .unwrap()
+                    .files
+                    .is_empty()
+            },
+        )
+        .await;
 
-        let client = Client::new();
-        let index = fetch_simple_index(&client, &server.url(), "foo/bar", false)
-            .await
-            .unwrap();
-
-        mock.assert_async().await;
-        assert!(index.files.is_empty());
+        // fetch_upload_times → the encoded `/pypi/foo%2Fbar/json` path.
+        assert_reserved_chars_encoded(
+            Stub {
+                path: "/pypi/foo%2Fbar/json",
+                status: 200,
+                content_type: Some("application/json"),
+                body: r#"{"releases": {}}"#,
+                ..Stub::default()
+            },
+            |client, url| async move {
+                fetch_upload_times(&client, &upstream(&url, "foo/bar"))
+                    .await
+                    .unwrap()
+                    .is_empty()
+            },
+        )
+        .await;
     }
 
     #[tokio::test]
     async fn fetch_upload_times_parses_correctly() {
+        // Covers every branch of `earliest_upload_time`:
+        // - `2.31.0` — a later file precedes an earlier one, so the earlier one
+        //   replaces it (the `dt < prev` true arm).
+        // - `2.32.0` — a single file.
+        // - `later`  — an earlier file precedes a later one, which is kept (the
+        //   `dt < prev` false arm).
+        // - `empty`  — no files, so the release is skipped (the `None` return).
         let mut server = mockito::Server::new_async().await;
         let body = r#"{
   "info": {"name": "requests"},
@@ -841,103 +828,98 @@ mod tests {
     ],
     "2.32.0": [
       {"upload_time_iso_8601": "2024-05-29T15:37:02.000000Z"}
-    ]
+    ],
+    "later": [
+      {"upload_time_iso_8601": "2024-01-01T00:00:00.000000Z"},
+      {"upload_time_iso_8601": "2024-06-01T00:00:00.000000Z"}
+    ],
+    "empty": []
   }
 }"#;
-        let mock = server
-            .mock("GET", "/pypi/requests/json")
-            .with_status(200)
-            .with_header("content-type", "application/json")
-            .with_body(body)
-            .create_async()
-            .await;
+        let mock = stub_get(
+            &mut server,
+            &Stub {
+                path: "/pypi/requests/json",
+                status: 200,
+                content_type: Some("application/json"),
+                body,
+                ..Stub::default()
+            },
+        )
+        .await;
 
         let client = Client::new();
-        let times = fetch_upload_times(&client, &server.url(), "requests")
+        let times = fetch_upload_times(&client, &upstream(&server.url(), "requests"))
             .await
             .unwrap();
 
         mock.assert_async().await;
-        assert_eq!(times.len(), 2);
-
-        // For 2.31.0, earliest of the two times should be selected.
-        let t_231 = times["2.31.0"];
-        assert_eq!(t_231.to_rfc3339(), "2023-05-22T14:10:00+00:00");
-
-        let t_232 = times["2.32.0"];
-        assert_eq!(t_232.to_rfc3339(), "2024-05-29T15:37:02+00:00");
+        // Whole map compared at once: `empty` is skipped, `2.31.0` picks the
+        // earlier of its two files, and `later` keeps its earlier first file.
+        let got: std::collections::BTreeMap<String, String> = times
+            .iter()
+            .map(|(k, v)| (k.clone(), v.to_rfc3339()))
+            .collect();
+        let expected = std::collections::BTreeMap::from([
+            (
+                "2.31.0".to_string(),
+                "2023-05-22T14:10:00+00:00".to_string(),
+            ),
+            (
+                "2.32.0".to_string(),
+                "2024-05-29T15:37:02+00:00".to_string(),
+            ),
+            ("later".to_string(), "2024-01-01T00:00:00+00:00".to_string()),
+        ]);
+        assert_eq!(got, expected);
     }
 
+    // Non-success statuses and malformed 200 bodies each surface as a distinct
+    // typed error: 404 → `NotFound`, other non-2xx → `UnexpectedStatus`,
+    // unparseable JSON → `Json`, and an unparseable timestamp → `DateTime`.
     #[tokio::test]
-    async fn fetch_upload_times_404_returns_not_found() {
-        let mut server = mockito::Server::new_async().await;
-        let mock = server
-            .mock("GET", "/pypi/ghost-package/json")
-            .with_status(404)
-            .with_body("Not Found")
-            .create_async()
+    async fn fetch_upload_times_error_cases() {
+        let cases = [
+            (404, "Not Found", "Package not found (404):"),
+            (503, "Service Unavailable", "Unexpected HTTP status 503"),
+            (
+                200,
+                "not valid json at all",
+                "Failed to parse JSON response:",
+            ),
+            (
+                200,
+                r#"{"releases": {"1.0.0": [{"upload_time_iso_8601": "not-a-date"}]}}"#,
+                "Failed to parse date-time",
+            ),
+        ];
+        for (status, body, prefix) in cases {
+            let mut server = mockito::Server::new_async().await;
+            let mock = stub_get(
+                &mut server,
+                &Stub {
+                    path: "/pypi/broken/json",
+                    status,
+                    content_type: Some("application/json"),
+                    body,
+                    ..Stub::default()
+                },
+            )
             .await;
 
-        let client = Client::new();
-        let result = fetch_upload_times(&client, &server.url(), "ghost-package").await;
+            let client = Client::new();
+            let result = fetch_upload_times(&client, &upstream(&server.url(), "broken")).await;
 
-        mock.assert_async().await;
-        assert!(result.is_err());
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .starts_with("Package not found (404):"));
+            mock.assert_async().await;
+            assert!(result.unwrap_err().to_string().starts_with(prefix));
+        }
     }
 
-    // Regression test for B1 (same as `fetch_simple_index`'s): a package name
-    // containing a reserved character must be percent-encoded the same way
-    // before being interpolated into the `/pypi/{package}/json` upstream URL.
-    #[tokio::test]
-    async fn fetch_upload_times_percent_encodes_reserved_chars_in_package() {
-        let mut server = mockito::Server::new_async().await;
-        let mock = server
-            .mock("GET", "/pypi/foo%2Fbar/json")
-            .with_status(200)
-            .with_header("content-type", "application/json")
-            .with_body(r#"{"releases": {}}"#)
-            .create_async()
-            .await;
-
-        let client = Client::new();
-        let times = fetch_upload_times(&client, &server.url(), "foo/bar")
-            .await
-            .unwrap();
-
-        mock.assert_async().await;
-        assert!(times.is_empty());
-    }
-
-    #[tokio::test]
-    async fn fetch_simple_index_unexpected_status_returns_error() {
-        let mut server = mockito::Server::new_async().await;
-        let mock = server
-            .mock("GET", "/simple/broken/")
-            .with_status(503)
-            .with_body("Service Unavailable")
-            .create_async()
-            .await;
-
-        let client = Client::new();
-        let result = fetch_simple_index(&client, &server.url(), "broken", false).await;
-
-        mock.assert_async().await;
-        assert!(result.is_err());
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .starts_with("Unexpected HTTP status 503"));
-    }
-
-    /// Like `truncated_http_server_read_request` — reads the full HTTP request headers
-    /// before sending the response headers.  This ensures reqwest has fully
-    /// received the response headers (completing `send().await`) before the
-    /// connection is dropped, so the body-read failure lands on the
-    /// `.text().await?` branch rather than the `send().await?` branch.
+    /// Spawns a one-shot HTTP server that reads the full request headers, then
+    /// sends `header` and drops the connection with no body. Reading the request
+    /// first ensures reqwest completes `send().await` (response headers received)
+    /// before the connection closes, so a body-read failure lands on the
+    /// `.text().await?` branch rather than `send().await?`.
     fn truncated_http_server_read_request(header: &'static [u8]) -> u16 {
         use std::io::{BufRead as _, BufReader, Write as _};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind failed");
@@ -962,237 +944,48 @@ mod tests {
         port
     }
 
-    // Exercises the `send().await?` error path in `fetch_simple_index` (line 184)
-    // by using a URL that is guaranteed to fail at the TCP level.
+    // A truncated-body response: 200 headers promising 100 body bytes, then the
+    // connection drops. reqwest completes `send()` but fails on `text()`.
+    const TRUNCATED_RESPONSE: &[u8] =
+        b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\ncontent-type: application/json\r\n\r\n";
+
+    /// Assert every URL makes `f` fail with the transport error `PypiError::Http`.
+    async fn assert_all_http_errors<F, Fut, T>(urls: [String; 2], f: F)
+    where
+        F: Fn(String) -> Fut,
+        Fut: std::future::Future<Output = Result<T>>,
+        T: std::fmt::Debug,
+    {
+        for url in urls {
+            let msg = f(url).await.unwrap_err().to_string();
+            assert!(msg.starts_with("HTTP request failed:"), "got: {msg}");
+        }
+    }
+
+    // Both transport failures surface as `PypiError::Http` for each fetcher: a
+    // refused connection (port 1) fails on `send().await?`; a server that sends
+    // headers then drops the connection before the promised body fails on
+    // `response.text().await?`. Each truncated case needs its own single-shot
+    // server, so a fresh port is spawned per fetcher.
     #[tokio::test]
-    async fn fetch_simple_index_connection_error() {
+    async fn transport_failures_surface_as_http_error() {
+        let refused = || "http://127.0.0.1:1".to_string();
+        let truncated = || {
+            let port = truncated_http_server_read_request(TRUNCATED_RESPONSE);
+            format!("http://127.0.0.1:{port}")
+        };
         let client = Client::new();
-        // Port 1 on localhost is reserved/refused on all platforms.
-        let result = fetch_simple_index(&client, "http://127.0.0.1:1", "pkg", false).await;
-        assert!(result.is_err());
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .starts_with("HTTP request failed:"));
-    }
 
-    // Exercises the `response.text().await?` error path in `fetch_simple_index`
-    // (line 209).  The server reads the full request then sends HTTP 200 headers
-    // claiming a 100-byte body but closes the connection before the body —
-    // reqwest completes `send()` (headers received) but fails on `text()`.
-    #[tokio::test]
-    async fn fetch_simple_index_truncated_body_returns_error() {
-        // Use truncated_http_server_read_request so the server reads the full
-        // GET request before sending response headers.  This ensures send()
-        // succeeds and the error lands on text().await?.
-        let port = truncated_http_server_read_request(
-            b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\ncontent-type: text/html\r\n\r\n",
-        );
-        let client = Client::new();
-        let url = format!("http://127.0.0.1:{port}");
-        let result = fetch_simple_index(&client, &url, "pkg", false).await;
-        assert!(result.is_err());
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .starts_with("HTTP request failed:"));
-    }
+        assert_all_http_errors([refused(), truncated()], |url| {
+            let client = &client;
+            async move { fetch_simple_index(client, &upstream(&url, "pkg"), false).await }
+        })
+        .await;
 
-    // Exercises the `send().await?` error path in `fetch_upload_times` (line 241).
-    #[tokio::test]
-    async fn fetch_upload_times_connection_error() {
-        let client = Client::new();
-        let result = fetch_upload_times(&client, "http://127.0.0.1:1", "pkg").await;
-        assert!(result.is_err());
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .starts_with("HTTP request failed:"));
-    }
-
-    // Exercises the `response.text().await?` error path in `fetch_upload_times`
-    // (line 258).  Same technique: server sends 200 headers then drops connection.
-    // Exercises the `.text().await?` error branch in `fetch_upload_times` (line 258).
-    // Uses `truncated_http_server_read_request` so reqwest receives the full
-    // response headers (completing `send()`) before the connection drops, ensuring
-    // the error is attributed to the body-read rather than the initial send.
-    #[tokio::test]
-    async fn fetch_upload_times_truncated_body_returns_error() {
-        let port = truncated_http_server_read_request(
-            b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\ncontent-type: application/json\r\n\r\n",
-        );
-        let client = Client::new();
-        let url = format!("http://127.0.0.1:{port}");
-        let result = fetch_upload_times(&client, &url, "pkg").await;
-        assert!(result.is_err());
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .starts_with("HTTP request failed:"));
-    }
-
-    // Exercises the unexpected-status branch of `fetch_upload_times`.
-    #[tokio::test]
-    async fn fetch_upload_times_unexpected_status() {
-        let mut server = mockito::Server::new_async().await;
-        let mock = server
-            .mock("GET", "/pypi/broken/json")
-            .with_status(503)
-            .with_body("Service Unavailable")
-            .create_async()
-            .await;
-
-        let client = Client::new();
-        let result = fetch_upload_times(&client, &server.url(), "broken").await;
-        mock.assert_async().await;
-        assert!(result.is_err());
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .starts_with("Unexpected HTTP status 503"));
-    }
-
-    // Exercises line 259: `serde_json::from_str` fails on invalid JSON body.
-    #[tokio::test]
-    async fn fetch_upload_times_invalid_json_body() {
-        let mut server = mockito::Server::new_async().await;
-        let mock = server
-            .mock("GET", "/pypi/badjson/json")
-            .with_status(200)
-            .with_header("content-type", "application/json")
-            .with_body("not valid json at all")
-            .create_async()
-            .await;
-
-        let client = Client::new();
-        let result = fetch_upload_times(&client, &server.url(), "badjson").await;
-        mock.assert_async().await;
-        assert!(result.is_err());
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .starts_with("Failed to parse JSON response:"));
-    }
-
-    // Exercises line 265: the `continue` branch when a release version has an
-    // empty files list — such versions are skipped silently.
-    #[tokio::test]
-    async fn fetch_upload_times_skips_empty_release() {
-        let mut server = mockito::Server::new_async().await;
-        let body = r#"{
-  "info": {"name": "mypkg"},
-  "releases": {
-    "1.0.0": [],
-    "2.0.0": [{"upload_time_iso_8601": "2024-01-01T00:00:00.000000Z"}]
-  }
-}"#;
-        let mock = server
-            .mock("GET", "/pypi/mypkg/json")
-            .with_status(200)
-            .with_header("content-type", "application/json")
-            .with_body(body)
-            .create_async()
-            .await;
-
-        let client = Client::new();
-        let times = fetch_upload_times(&client, &server.url(), "mypkg")
-            .await
-            .unwrap();
-        mock.assert_async().await;
-        // 1.0.0 is skipped (empty files), only 2.0.0 is present.
-        assert!(!times.contains_key("1.0.0"));
-        assert!(times.contains_key("2.0.0"));
-    }
-
-    // Exercises line 269: `parse_upload_time` returns an error via `?` when the
-    // timestamp string in a release file is not valid RFC 3339.
-    #[tokio::test]
-    async fn fetch_upload_times_invalid_timestamp() {
-        let mut server = mockito::Server::new_async().await;
-        let body = r#"{
-  "info": {"name": "badts"},
-  "releases": {
-    "1.0.0": [{"upload_time_iso_8601": "not-a-date"}]
-  }
-}"#;
-        let mock = server
-            .mock("GET", "/pypi/badts/json")
-            .with_status(200)
-            .with_header("content-type", "application/json")
-            .with_body(body)
-            .create_async()
-            .await;
-
-        let client = Client::new();
-        let result = fetch_upload_times(&client, &server.url(), "badts").await;
-        mock.assert_async().await;
-        assert!(result.is_err());
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .starts_with("Failed to parse date-time"));
-    }
-
-    // Exercises the `_ => {}` arm (line 273) in the "find earliest" loop:
-    // when a subsequent file's timestamp is LATER than the current earliest,
-    // it is skipped via the catch-all arm.
-    #[tokio::test]
-    async fn fetch_upload_times_keeps_earliest_of_multiple_files() {
-        let mut server = mockito::Server::new_async().await;
-        // Two files: the FIRST has an earlier time, the SECOND has a later time.
-        // We want to guarantee that the second time is LATER so the `_ => {}` arm fires.
-        let body = r#"{
-  "info": {"name": "multi"},
-  "releases": {
-    "1.0.0": [
-      {"upload_time_iso_8601": "2024-01-01T00:00:00.000000Z"},
-      {"upload_time_iso_8601": "2024-06-01T00:00:00.000000Z"}
-    ]
-  }
-}"#;
-        let mock = server
-            .mock("GET", "/pypi/multi/json")
-            .with_status(200)
-            .with_header("content-type", "application/json")
-            .with_body(body)
-            .create_async()
-            .await;
-
-        let client = Client::new();
-        let times = fetch_upload_times(&client, &server.url(), "multi")
-            .await
-            .unwrap();
-        mock.assert_async().await;
-        // Earliest must be 2024-01-01, not 2024-06-01.
-        assert_eq!(times["1.0.0"].to_rfc3339(), "2024-01-01T00:00:00+00:00");
-    }
-
-    // Exercises line 318: the `?` on `attr("href")` — an `<a>` element with no
-    // href attribute causes the filter_map closure to return None.
-    #[test]
-    fn parse_html_anchor_without_href_is_skipped() {
-        let html = r#"<!DOCTYPE html><html><body>
-<a>no href at all</a>
-<a href="/packages/real-2.0.tar.gz">real-2.0.tar.gz</a>
-</body></html>"#;
-        let index = parse_html_simple_index(html);
-        assert_eq!(index.files.len(), 1);
-        assert_eq!(index.files[0].filename, "real-2.0.tar.gz");
-    }
-
-    // Exercises the HTML parse path where `<a>` has an empty href after
-    // stripping the path (line 327: `return None`).
-    #[test]
-    fn parse_html_empty_href_filename_is_skipped() {
-        // An <a> whose href ends with '/' yields an empty filename after
-        // `split('/').next_back()` — the filter_map closure returns None.
-        let html = r#"<!DOCTYPE html><html><body>
-<a href="/packages/">directory link</a>
-<a href="/packages/real-1.0.tar.gz">real-1.0.tar.gz</a>
-</body></html>"#;
-        let index = parse_html_simple_index(html);
-        // The directory-link entry is skipped; only the real file is present.
-        assert_eq!(index.files.len(), 1);
-        assert_eq!(index.files[0].filename, "real-1.0.tar.gz");
+        assert_all_http_errors([refused(), truncated()], |url| {
+            let client = &client;
+            async move { fetch_upload_times(client, &upstream(&url, "pkg")).await }
+        })
+        .await;
     }
 }

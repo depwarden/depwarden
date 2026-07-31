@@ -84,8 +84,14 @@ pub async fn pending_versions(
     let mut rows = Vec::with_capacity(versions.len());
     for pv in versions {
         let deadline = pv.uploaded_at + chrono::Duration::days(i64::from(delay_days));
-        #[allow(clippy::cast_precision_loss)]
-        let days_remaining = (deadline - now).num_seconds() as f64 / 86_400.0;
+        // `to_std()` is `Ok` because `deadline > now` for every version still in
+        // the quarantine window (see the `uploaded_at > cutoff` filter above);
+        // `as_secs_f64` then yields fractional days with no lossy `as` cast.
+        let days_remaining = (deadline - now)
+            .to_std()
+            .expect("deadline is in the future for in-window versions")
+            .as_secs_f64()
+            / 86_400.0;
 
         // Look up whether a manual approval exists for this exact version,
         // matched in memory against the batch-loaded approvals.
@@ -248,121 +254,102 @@ mod tests {
         );
     }
 
-    /// An approved version shows `approved = true`.
-    #[tokio::test]
-    #[serial]
-    async fn test_pending_versions_approved_flag_set_when_approval_exists() {
-        let boot: BootResult = boot_test::<App>().await.expect("boot failed");
-        let db = &boot.app_context.db;
-
-        crate::models::package_versions::insert(db, "numpy", "2.0.0", hours_ago(3))
-            .await
-            .expect("seed version failed");
-        crate::models::package_approvals::insert(db, "numpy", "2.0.0", "alice", None)
-            .await
-            .expect("seed approval failed");
-
-        let rows = pending_versions(db, 7).await.expect("query failed");
-        let row = rows
-            .iter()
-            .find(|r| r.package == "numpy" && r.version == "2.0.0")
-            .expect("numpy 2.0.0 must be in pending list");
-
-        assert!(row.approved, "approved flag should be true");
+    /// A single case for the `approved`-flag table test.
+    struct ApprovalCase {
+        /// `(package, version)` pairs to seed into `package_versions`.
+        versions: &'static [(&'static str, &'static str)],
+        /// `(package, version)` pairs to seed into `package_approvals`.
+        approvals: &'static [(&'static str, &'static str)],
+        /// `(package, version, expected_approved)` assertions.
+        expect: &'static [(&'static str, &'static str, bool)],
     }
 
-    /// An approval for a *different* version of the same package does not set
-    /// `approved = true` — approvals only cover the exact version approved,
-    /// there is no package-wide (blanket) approval anymore.
-    #[tokio::test]
-    #[serial]
-    async fn test_pending_versions_approval_for_other_version_does_not_apply() {
-        let boot: BootResult = boot_test::<App>().await.expect("boot failed");
-        let db = &boot.app_context.db;
-
-        crate::models::package_versions::insert(db, "scipy", "1.13.0", hours_ago(4))
-            .await
-            .expect("seed version failed");
-        // Approval for a different version of the same package.
-        crate::models::package_approvals::insert(db, "scipy", "1.12.0", "bob", None)
-            .await
-            .expect("seed approval failed");
-
-        let rows = pending_versions(db, 7).await.expect("query failed");
-        let row = rows
-            .iter()
-            .find(|r| r.package == "scipy" && r.version == "1.13.0")
-            .expect("scipy 1.13.0 must be in pending list");
-
-        assert!(
-            !row.approved,
-            "approval for a different version must not mark this version approved"
-        );
-    }
-
-    /// Unapproved version shows `approved = false`.
-    #[tokio::test]
-    #[serial]
-    async fn test_pending_versions_unapproved_flag_false() {
-        let boot: BootResult = boot_test::<App>().await.expect("boot failed");
-        let db = &boot.app_context.db;
-
-        crate::models::package_versions::insert(db, "pillow", "10.3.0", hours_ago(5))
-            .await
-            .expect("seed failed");
-
-        let rows = pending_versions(db, 7).await.expect("query failed");
-        let row = rows
-            .iter()
-            .find(|r| r.package == "pillow" && r.version == "10.3.0")
-            .expect("pillow 10.3.0 must be in pending list");
-
-        assert!(
-            !row.approved,
-            "unapproved version should have approved=false"
-        );
-    }
-
-    /// Multiple distinct packages among the pending rows must each get their
-    /// own batched approval lookup (D4): an approval for one package's
-    /// version must not leak into a *different* package that happens to
-    /// share the same version string, and the per-package grouping loop must
-    /// run once for every distinct package present.
-    #[tokio::test]
-    #[serial]
-    async fn test_pending_versions_batches_approvals_across_multiple_packages() {
-        let boot: BootResult = boot_test::<App>().await.expect("boot failed");
-        let db = &boot.app_context.db;
-
-        // Two distinct packages, sharing the same version string.
-        crate::models::package_versions::insert(db, "batch-pkg-a", "1.0.0", hours_ago(1))
-            .await
-            .expect("seed a failed");
-        crate::models::package_versions::insert(db, "batch-pkg-b", "1.0.0", hours_ago(1))
-            .await
-            .expect("seed b failed");
-
-        // Approve only "batch-pkg-a"'s "1.0.0" — must not leak to "batch-pkg-b".
-        crate::models::package_approvals::insert(db, "batch-pkg-a", "1.0.0", "alice", None)
+    async fn seed_approval_case(db: &sea_orm::DatabaseConnection, case: &ApprovalCase) {
+        for (package, version) in case.versions {
+            crate::models::package_versions::insert(db, package, version, hours_ago(1))
+                .await
+                .expect("seed version failed");
+        }
+        for (package, version) in case.approvals {
+            crate::models::package_approvals::insert(
+                db,
+                crate::models::package_approvals::NewApproval {
+                    package,
+                    version,
+                    approved_by: "alice",
+                    note: None,
+                },
+            )
             .await
             .expect("seed approval failed");
+        }
+    }
+
+    fn check_approval_case(rows: &[PendingRow], case: &ApprovalCase) {
+        for (package, version, expected) in case.expect {
+            let row = rows
+                .iter()
+                .find(|r| r.package == *package && r.version == *version)
+                .expect("version must be in pending list");
+            assert_eq!(
+                row.approved, *expected,
+                "approved flag for {package} {version} should be {expected}"
+            );
+        }
+    }
+
+    /// The `approved` flag reflects manual approvals exactly:
+    /// - a version with an exact approval is `approved = true`;
+    /// - an approval for a *different* version of the same package does not
+    ///   apply (no package-wide/blanket approval);
+    /// - a version with no approval is `approved = false`;
+    /// - approvals are batched per distinct package and must not leak across
+    ///   packages that share the same version string (D4).
+    #[tokio::test]
+    #[serial]
+    async fn test_pending_versions_approved_flag() {
+        let cases = [
+            // Exact approval → approved.
+            ApprovalCase {
+                versions: &[("numpy", "2.0.0")],
+                approvals: &[("numpy", "2.0.0")],
+                expect: &[("numpy", "2.0.0", true)],
+            },
+            // Approval for a different version of the same package → not approved.
+            ApprovalCase {
+                versions: &[("scipy", "1.13.0")],
+                approvals: &[("scipy", "1.12.0")],
+                expect: &[("scipy", "1.13.0", false)],
+            },
+            // No approval → not approved.
+            ApprovalCase {
+                versions: &[("pillow", "10.3.0")],
+                approvals: &[],
+                expect: &[("pillow", "10.3.0", false)],
+            },
+            // Batched across two packages sharing a version: approval must not leak.
+            ApprovalCase {
+                versions: &[("batch-pkg-a", "1.0.0"), ("batch-pkg-b", "1.0.0")],
+                approvals: &[("batch-pkg-a", "1.0.0")],
+                expect: &[
+                    ("batch-pkg-a", "1.0.0", true),
+                    ("batch-pkg-b", "1.0.0", false),
+                ],
+            },
+        ];
+
+        let boot: BootResult = boot_test::<App>().await.expect("boot failed");
+        let db = &boot.app_context.db;
+
+        for case in &cases {
+            seed_approval_case(db, case).await;
+        }
 
         let rows = pending_versions(db, 7).await.expect("query failed");
 
-        let row_a = rows
-            .iter()
-            .find(|r| r.package == "batch-pkg-a" && r.version == "1.0.0")
-            .expect("batch-pkg-a must be in pending list");
-        let row_b = rows
-            .iter()
-            .find(|r| r.package == "batch-pkg-b" && r.version == "1.0.0")
-            .expect("batch-pkg-b must be in pending list");
-
-        assert!(row_a.approved, "batch-pkg-a's approval must apply");
-        assert!(
-            !row_b.approved,
-            "batch-pkg-a's approval must not leak into batch-pkg-b"
-        );
+        for case in &cases {
+            check_approval_case(&rows, case);
+        }
     }
 
     /// `days_remaining` is positive for a version still inside the window and

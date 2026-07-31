@@ -94,211 +94,173 @@ impl task::Task for Revoke {
 mod tests {
     use super::*;
     use crate::app::App;
-    use crate::tasks::approve::already_approved;
     use loco_rs::{boot::BootResult, task::Task as _, testing::prelude::boot_test};
     use sea_orm::PaginatorTrait;
     use serial_test::serial;
 
-    // -- unit-style helpers --------------------------------------------------
+    // -- shared helpers ------------------------------------------------------
 
-    /// Deleting from an empty table returns 0 rows affected without error.
-    #[tokio::test]
-    #[serial]
-    async fn test_delete_approval_returns_zero_when_none_exist() {
-        let boot: BootResult = boot_test::<App>().await.expect("boot failed");
-        let db = &boot.app_context.db;
-
-        let count = delete_approval(db, "nonexistent", Some("0.0.0"))
-            .await
-            .expect("delete failed");
-
-        assert_eq!(count, 0);
+    /// Insert one approval row for `(package, version)`.
+    async fn seed(db: &sea_orm::DatabaseConnection, package: &str, version: &str) {
+        crate::models::package_approvals::insert(
+            db,
+            crate::models::package_approvals::NewApproval {
+                package,
+                version,
+                approved_by: "tester",
+                note: None,
+            },
+        )
+        .await
+        .expect("seed insert failed");
     }
 
-    /// Deleting an existing approval returns 1 and removes the row.
-    #[tokio::test]
-    #[serial]
-    async fn test_delete_approval_removes_matching_row() {
-        let boot: BootResult = boot_test::<App>().await.expect("boot failed");
-        let db = &boot.app_context.db;
-
-        crate::models::package_approvals::insert(db, "requests", "2.32.0", "alice", None)
-            .await
-            .expect("insert failed");
-
-        let deleted = delete_approval(db, "requests", Some("2.32.0"))
-            .await
-            .expect("delete failed");
-
-        assert_eq!(deleted, 1);
-        assert!(!already_approved(db, "requests", "2.32.0").await.unwrap());
-    }
-
-    /// Only the matching (package, version) rows are deleted; others survive.
-    #[tokio::test]
-    #[serial]
-    async fn test_delete_approval_only_affects_matching_version() {
-        let boot: BootResult = boot_test::<App>().await.expect("boot failed");
-        let db = &boot.app_context.db;
-
-        crate::models::package_approvals::insert(db, "flask", "2.0.0", "bob", None)
-            .await
-            .expect("first insert failed");
-        crate::models::package_approvals::insert(db, "flask", "3.0.0", "bob", None)
-            .await
-            .expect("second insert failed");
-
-        let deleted = delete_approval(db, "flask", Some("2.0.0"))
-            .await
-            .expect("delete failed");
-
-        assert_eq!(deleted, 1);
-        assert!(already_approved(db, "flask", "3.0.0").await.unwrap());
-    }
-
-    /// Deleting with `version = None` removes every approval row for the
-    /// package, regardless of how many distinct versions are approved.
-    #[tokio::test]
-    #[serial]
-    async fn test_delete_approval_none_version_deletes_all_rows_for_package() {
-        let boot: BootResult = boot_test::<App>().await.expect("boot failed");
-        let db = &boot.app_context.db;
-
-        crate::models::package_approvals::insert(db, "certifi", "2024.2.2", "bob", None)
-            .await
-            .expect("first insert failed");
-        crate::models::package_approvals::insert(db, "certifi", "2024.6.2", "bob", None)
-            .await
-            .expect("second insert failed");
-
-        let deleted = delete_approval(db, "certifi", None)
-            .await
-            .expect("delete failed");
-
-        assert_eq!(deleted, 2, "revoking with no version deletes all rows");
-
-        let remaining = package_approvals::Entity::find()
-            .filter(package_approvals::Column::Package.eq("certifi"))
+    /// Count remaining approval rows for `package`.
+    async fn remaining(db: &sea_orm::DatabaseConnection, package: &str) -> u64 {
+        package_approvals::Entity::find()
+            .filter(package_approvals::Column::Package.eq(package))
             .count(db)
             .await
-            .expect("count failed");
-        assert_eq!(remaining, 0);
+            .expect("count failed")
     }
 
-    /// `delete_approval` with a version removes exactly that `(package, version)`
-    /// row and leaves other versions of the package intact. (The `(package,
-    /// version)` UNIQUE index means at most one row can match.)
+    /// Build `task::Vars` from a package and optional version.
+    fn vars_for(package: &str, version: Option<&str>) -> task::Vars {
+        let mut args = vec![("package".to_string(), package.to_string())];
+        if let Some(v) = version {
+            args.push(("version".to_string(), v.to_string()));
+        }
+        task::Vars::from_cli_args(args)
+    }
+
+    // -- unit-style tests: delete_approval ----------------------------------
+
+    /// A table of `delete_approval` scenarios. Each case seeds a distinct
+    /// package, deletes with `target`, and asserts both the deleted count and
+    /// the rows that survive — covering the `Some` (version filter) and `None`
+    /// (revoke-all) branches plus the zero-rows-affected path.
     #[tokio::test]
     #[serial]
-    async fn test_delete_approval_removes_exact_version() {
+    async fn test_delete_approval_scenarios() {
+        struct Case {
+            package: &'static str,
+            seed: &'static [&'static str],
+            target: Option<&'static str>,
+            expect_deleted: u64,
+            expect_remaining: u64,
+        }
+        let cases = [
+            // Empty table → 0 rows affected, no error.
+            Case {
+                package: "nonexistent",
+                seed: &[],
+                target: Some("0.0.0"),
+                expect_deleted: 0,
+                expect_remaining: 0,
+            },
+            // Exact match removes the single row.
+            Case {
+                package: "requests",
+                seed: &["2.32.0"],
+                target: Some("2.32.0"),
+                expect_deleted: 1,
+                expect_remaining: 0,
+            },
+            // Only the matching version is removed; the other survives.
+            Case {
+                package: "flask",
+                seed: &["2.0.0", "3.0.0"],
+                target: Some("2.0.0"),
+                expect_deleted: 1,
+                expect_remaining: 1,
+            },
+            // `None` version deletes every row for the package.
+            Case {
+                package: "certifi",
+                seed: &["2024.2.2", "2024.6.2"],
+                target: None,
+                expect_deleted: 2,
+                expect_remaining: 0,
+            },
+        ];
+
         let boot: BootResult = boot_test::<App>().await.expect("boot failed");
         let db = &boot.app_context.db;
 
-        crate::models::package_approvals::insert(db, "urllib3", "1.26.0", "alice", None)
-            .await
-            .expect("insert v1 failed");
-        crate::models::package_approvals::insert(db, "urllib3", "2.0.0", "bob", Some("re-review"))
-            .await
-            .expect("insert v2 failed");
-
-        let deleted = delete_approval(db, "urllib3", Some("1.26.0"))
-            .await
-            .expect("delete failed");
-        assert_eq!(deleted, 1, "only the targeted version is removed");
-
-        let remaining = package_approvals::Entity::find()
-            .filter(package_approvals::Column::Package.eq("urllib3"))
-            .count(db)
-            .await
-            .expect("count failed");
-        assert_eq!(remaining, 1, "the other version stays");
+        for case in cases {
+            for v in case.seed {
+                seed(db, case.package, v).await;
+            }
+            let deleted = delete_approval(db, case.package, case.target)
+                .await
+                .expect("delete failed");
+            assert_eq!(deleted, case.expect_deleted, "deleted for {}", case.package);
+            assert_eq!(
+                remaining(db, case.package).await,
+                case.expect_remaining,
+                "remaining for {}",
+                case.package
+            );
+        }
     }
 
-    // -- integration test: run() --------------------------------------------
+    // -- integration tests: run() -------------------------------------------
 
-    /// Running revoke on an existing approval removes it.
+    /// A table of `run()` scenarios covering all four success branches: revoke
+    /// a specific version, no-match with a version, no-match revoke-all, and a
+    /// revoke-all that clears multiple rows. Each completes without error and
+    /// leaves no rows for the package.
     #[tokio::test]
     #[serial]
-    async fn test_run_revokes_approval() {
+    async fn test_run_scenarios() {
+        struct Case {
+            package: &'static str,
+            seed: &'static [&'static str],
+            version: Option<&'static str>,
+        }
+        let cases = [
+            // Revoke an existing approval by version.
+            Case {
+                package: "six",
+                seed: &["1.16.0"],
+                version: Some("1.16.0"),
+            },
+            // Nothing matches the given version → success, nothing revoked.
+            Case {
+                package: "ghost",
+                seed: &[],
+                version: Some("9.9.9"),
+            },
+            // Revoke-all on a package with no approvals → success.
+            Case {
+                package: "ghost-all",
+                seed: &[],
+                version: None,
+            },
+            // Revoke-all removes every version for the package.
+            Case {
+                package: "pillow",
+                seed: &["10.2.0", "10.3.0"],
+                version: None,
+            },
+        ];
+
         let boot: BootResult = boot_test::<App>().await.expect("boot failed");
         let ctx = &boot.app_context;
 
-        crate::models::package_approvals::insert(&ctx.db, "six", "1.16.0", "alice", None)
-            .await
-            .expect("seed insert failed");
-
-        let vars = task::Vars::from_cli_args(vec![
-            ("package".to_string(), "six".to_string()),
-            ("version".to_string(), "1.16.0".to_string()),
-        ]);
-
-        Revoke.run(ctx, &vars).await.expect("task failed");
-
-        assert!(!already_approved(&ctx.db, "six", "1.16.0").await.unwrap());
-    }
-
-    /// Running revoke when nothing matches completes without error.
-    #[tokio::test]
-    #[serial]
-    async fn test_run_no_match_is_not_an_error() {
-        let boot: BootResult = boot_test::<App>().await.expect("boot failed");
-        let ctx = &boot.app_context;
-
-        let vars = task::Vars::from_cli_args(vec![
-            ("package".to_string(), "ghost".to_string()),
-            ("version".to_string(), "9.9.9".to_string()),
-        ]);
-
-        let result = Revoke.run(ctx, &vars).await;
-        assert!(
-            result.is_ok(),
-            "should succeed even when nothing was revoked"
-        );
-    }
-
-    /// Running revoke with no `version` on a package with no approvals at all
-    /// completes without error (exercises the `None` arm of the zero-deleted
-    /// branch).
-    #[tokio::test]
-    #[serial]
-    async fn test_run_no_version_no_match_is_not_an_error() {
-        let boot: BootResult = boot_test::<App>().await.expect("boot failed");
-        let ctx = &boot.app_context;
-
-        let vars =
-            task::Vars::from_cli_args(vec![("package".to_string(), "ghost-all".to_string())]);
-
-        let result = Revoke.run(ctx, &vars).await;
-        assert!(
-            result.is_ok(),
-            "should succeed even when nothing was revoked for the whole package"
-        );
-    }
-
-    /// Running without `version` revokes every approval for the package.
-    #[tokio::test]
-    #[serial]
-    async fn test_run_with_no_version_revokes_all_approvals_for_package() {
-        let boot: BootResult = boot_test::<App>().await.expect("boot failed");
-        let ctx = &boot.app_context;
-
-        crate::models::package_approvals::insert(&ctx.db, "pillow", "10.2.0", "dave", None)
-            .await
-            .expect("first insert failed");
-        crate::models::package_approvals::insert(&ctx.db, "pillow", "10.3.0", "dave", None)
-            .await
-            .expect("second insert failed");
-
-        let vars = task::Vars::from_cli_args(vec![("package".to_string(), "pillow".to_string())]);
-
-        Revoke.run(ctx, &vars).await.expect("task failed");
-
-        let remaining = package_approvals::Entity::find()
-            .filter(package_approvals::Column::Package.eq("pillow"))
-            .count(&ctx.db)
-            .await
-            .expect("count failed");
-        assert_eq!(remaining, 0, "revoking with no version removes every row");
+        for case in cases {
+            for v in case.seed {
+                seed(&ctx.db, case.package, v).await;
+            }
+            let vars = vars_for(case.package, case.version);
+            Revoke.run(ctx, &vars).await.expect("task failed");
+            assert_eq!(
+                remaining(&ctx.db, case.package).await,
+                0,
+                "no rows should remain for {}",
+                case.package
+            );
+        }
     }
 
     /// Missing `package` arg returns an error.

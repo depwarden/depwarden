@@ -41,25 +41,15 @@ pub enum FilterError {
     Upstream(#[from] pypi::PypiError),
 }
 
-/// Bundled filter parameters for the approval pipeline.
+/// Bundled filter parameters for the approval pipeline. Shared by the public
+/// entry points ([`filter_index`], [`approved_versions`]) and the internal
+/// [`resolve_approved`] pipeline, so no per-layer re-bundling is needed.
 #[derive(Debug, Clone, Copy)]
 pub struct FilterEnv<'a> {
     pub db: &'a DatabaseConnection,
     pub pypi_client: &'a reqwest::Client,
     pub config: &'a ProxyConfig,
     pub package: &'a str,
-}
-
-// ---------------------------------------------------------------------------
-// ApprovalContext — internal shared parameters for resolve_approved
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy)]
-struct ApprovalContext<'a> {
-    db: &'a DatabaseConnection,
-    client: &'a reqwest::Client,
-    config: &'a ProxyConfig,
-    package: &'a str,
 }
 
 // ---------------------------------------------------------------------------
@@ -90,16 +80,7 @@ pub async fn filter_index(
     }
     let unique_versions: Vec<String> = unique_versions.into_iter().collect();
 
-    let version_approved = resolve_approved(
-        ApprovalContext {
-            db: env.db,
-            client: env.pypi_client,
-            config: env.config,
-            package: env.package,
-        },
-        &unique_versions,
-    )
-    .await?;
+    let version_approved = resolve_approved(env, &unique_versions).await?;
 
     let files = index
         .files
@@ -143,12 +124,8 @@ pub async fn filter_index(
 ///    package-wide (blanket) approval.
 /// 4. A version is approved iff it has a manual approval row, **or** its
 ///    upload time is old enough to have cleared `config.delay_days`.
-// Concrete `HashMap<_, _>` return type mirrors the model-layer batch helpers
-// (`find_upload_times`, `find_approved`); genericizing over the hasher would
-// add noise for no benefit here.
-#[allow(clippy::implicit_hasher)]
 async fn resolve_approved(
-    ctx: ApprovalContext<'_>,
+    env: FilterEnv<'_>,
     versions: &[String],
 ) -> Result<HashMap<String, bool>, FilterError> {
     if versions.is_empty() {
@@ -159,7 +136,7 @@ async fn resolve_approved(
     let unique_versions: Vec<String> = unique_set.into_iter().collect();
 
     let mut upload_times =
-        package_versions::find_upload_times(ctx.db, ctx.package, &unique_versions).await?;
+        package_versions::find_upload_times(env.db, env.package, &unique_versions).await?;
 
     let missing: HashSet<&str> = unique_versions
         .iter()
@@ -168,14 +145,14 @@ async fn resolve_approved(
         .collect();
 
     if !missing.is_empty() {
-        fetch_and_persist_missing(ctx, &mut upload_times, &missing).await;
+        fetch_and_persist_missing(env, &mut upload_times, &missing).await;
     }
 
     let approved_set =
-        package_approvals::find_approved(ctx.db, ctx.package, &unique_versions).await?;
+        package_approvals::find_approved(env.db, env.package, &unique_versions).await?;
 
     let now = Utc::now().naive_utc();
-    let delay = chrono::Duration::days(i64::from(ctx.config.delay_days));
+    let delay = chrono::Duration::days(i64::from(env.config.delay_days));
 
     let mut result = HashMap::with_capacity(versions.len());
     for version in versions {
@@ -190,23 +167,27 @@ async fn resolve_approved(
 }
 
 async fn fetch_and_persist_missing(
-    ctx: ApprovalContext<'_>,
+    env: FilterEnv<'_>,
     upload_times: &mut HashMap<String, chrono::NaiveDateTime>,
     missing: &HashSet<&str>,
 ) {
-    match pypi::fetch_upload_times(ctx.client, &ctx.config.upstream_url, ctx.package).await {
+    let target = pypi::UpstreamRef {
+        base_url: &env.config.upstream_url,
+        package: env.package,
+    };
+    match pypi::fetch_upload_times(env.pypi_client, &target).await {
         Ok(fetched) => {
             for (version, dt) in &fetched {
                 let naive = dt.naive_utc();
                 upload_times.insert(version.clone(), naive);
                 if missing.contains(version.as_str()) {
-                    let _ = package_versions::insert(ctx.db, ctx.package, version, naive).await;
+                    let _ = package_versions::insert(env.db, env.package, version, naive).await;
                 }
             }
         }
         Err(err) => {
             tracing::warn!(
-                package = ctx.package,
+                package = env.package,
                 error = %err,
                 "fetch_upload_times failed; unknown versions treated as not approved"
             );
@@ -238,16 +219,7 @@ pub async fn approved_versions(
     versions: &[&str],
 ) -> Result<Vec<String>, FilterError> {
     let owned_versions: Vec<String> = versions.iter().map(|v| (*v).to_owned()).collect();
-    let approved = resolve_approved(
-        ApprovalContext {
-            db: env.db,
-            client: env.pypi_client,
-            config: env.config,
-            package: env.package,
-        },
-        &owned_versions,
-    )
-    .await?;
+    let approved = resolve_approved(env, &owned_versions).await?;
 
     Ok(versions
         .iter()
@@ -261,7 +233,6 @@ pub async fn approved_versions(
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-#[allow(clippy::significant_drop_tightening)]
 mod tests {
     use super::*;
     use crate::{
@@ -272,7 +243,170 @@ mod tests {
     use loco_rs::testing::prelude::boot_test;
     use serial_test::serial;
 
-    // ── helpers ──────────────────────────────────────────────────────────────
+    // ── table-driven case row types ───────────────────────────────────────────
+
+    /// `(package, delay_days, versions, approvals, files, expected_count)`.
+    type FilterDbCase = (
+        &'static str,
+        u32,
+        &'static [(&'static str, i64)],
+        &'static [&'static str],
+        &'static [&'static str],
+        usize,
+    );
+
+    /// `(package, delay_days, versions, approvals, query, expected)`.
+    type ApprovedDbCase = (
+        &'static str,
+        u32,
+        &'static [(&'static str, i64)],
+        &'static [&'static str],
+        &'static [&'static str],
+        &'static [&'static str],
+    );
+
+    /// `(package, http_status, releases, files, expected_count, persist)`.
+    type FilterFetchCase = (
+        &'static str,
+        usize,
+        &'static [(&'static str, i64)],
+        &'static [&'static str],
+        usize,
+        Option<&'static str>,
+    );
+
+    /// `(package, http_status, releases, query, expected, persist)`.
+    type ApprovedFetchCase = (
+        &'static str,
+        usize,
+        &'static [(&'static str, i64)],
+        &'static [&'static str],
+        &'static [&'static str],
+        Option<&'static str>,
+    );
+
+    // ── shared fixture ────────────────────────────────────────────────────────
+    //
+    // Every test threads its DB + HTTP client + package through `Fixture`, and
+    // all the helpers below either build one, read from one, or act on one, so
+    // the whole test module forms a single cohesive unit rather than a scatter
+    // of functions poking at unrelated data.
+
+    /// The bundle of state each test case operates on.
+    struct Fixture {
+        db: DatabaseConnection,
+        client: reqwest::Client,
+        config: ProxyConfig,
+        package: &'static str,
+    }
+
+    /// Boot the full app (shared `SQLite` file, migrations applied) and bundle it
+    /// with a fresh client, the given delay, upstream URL, and package.
+    async fn booted(delay_days: u32, upstream_url: &str, package: &'static str) -> Fixture {
+        let boot = boot_test::<App>().await.expect("boot failed");
+        Fixture {
+            db: boot.app_context.db,
+            client: reqwest::Client::new(),
+            config: ProxyConfig {
+                delay_days,
+                upstream_url: upstream_url.to_string(),
+            },
+            package,
+        }
+    }
+
+    /// Wrap an already-open DB (e.g. a bare/partial in-memory one) in a
+    /// `Fixture`, for the DB-error propagation paths.
+    fn wrap(db: DatabaseConnection, upstream_url: &str, package: &'static str) -> Fixture {
+        Fixture {
+            db,
+            client: reqwest::Client::new(),
+            config: ProxyConfig {
+                delay_days: 7,
+                upstream_url: upstream_url.to_string(),
+            },
+            package,
+        }
+    }
+
+    impl Fixture {
+        /// The `FilterEnv` view onto this fixture.
+        fn env(&self) -> FilterEnv<'_> {
+            FilterEnv {
+                db: &self.db,
+                pypi_client: &self.client,
+                config: &self.config,
+                package: self.package,
+            }
+        }
+
+        /// Seed version rows (`(version, days_ago)`) and exact approvals.
+        async fn seed(&self, versions: &[(&str, i64)], approvals: &[&str]) {
+            for &(version, days) in versions {
+                package_versions::insert(&self.db, self.package, version, days_past(days))
+                    .await
+                    .expect("insert failed");
+            }
+            for &version in approvals {
+                package_approvals::insert(
+                    &self.db,
+                    package_approvals::NewApproval {
+                        package: self.package,
+                        version,
+                        approved_by: "tester",
+                        note: None,
+                    },
+                )
+                .await
+                .expect("approval failed");
+            }
+        }
+
+        /// Cache a single version at a specific upload time.
+        async fn cache(&self, version: &str, uploaded_at: chrono::NaiveDateTime) {
+            package_versions::insert(&self.db, self.package, version, uploaded_at)
+                .await
+                .expect("seed cached version failed");
+        }
+
+        /// Run `filter_index`, unwrapping the happy path.
+        async fn filter(&self, files: &[&str]) -> SimpleIndex {
+            filter_index(self.env(), make_index(files))
+                .await
+                .expect("filter failed")
+        }
+
+        /// Run `approved_versions`, unwrapping the happy path.
+        async fn approved(&self, query: &[&str]) -> Vec<String> {
+            approved_versions(self.env(), query)
+                .await
+                .expect("filter failed")
+        }
+
+        /// Assert whether `version` is cached in `package_versions`.
+        async fn assert_cached(&self, version: &str, expected: bool) {
+            let stored = package_versions::find_by_package_version(&self.db, self.package, version)
+                .await
+                .expect("DB query failed");
+            assert_eq!(
+                stored.is_some(),
+                expected,
+                "[{}] version {version} cache presence mismatch",
+                self.package
+            );
+        }
+
+        /// Return the stored `uploaded_at` for a cached version (must exist).
+        async fn cached_uploaded_at(&self, version: &str) -> chrono::NaiveDateTime {
+            package_versions::find_by_package_version(&self.db, self.package, version)
+                .await
+                .expect("query failed")
+                .expect("row must still exist")
+                .uploaded_at
+        }
+    }
+
+    // ── pure builders ─────────────────────────────────────────────────────────
 
     /// Build a minimal [`SimpleIndex`] from a list of filenames.
     fn make_index(filenames: &[&str]) -> SimpleIndex {
@@ -295,977 +429,60 @@ mod tests {
         (Utc::now() - chrono::Duration::days(days)).naive_utc()
     }
 
-    /// Build a `FilterEnv` for the given package.
-    fn make_env<'a>(
-        db: &'a DatabaseConnection,
-        client: &'a reqwest::Client,
-        config: &'a ProxyConfig,
-        package: &'a str,
-    ) -> FilterEnv<'a> {
-        FilterEnv {
-            db,
-            pypi_client: client,
-            config,
-            package,
-        }
+    /// Format `now - days` as an ISO-8601 upload timestamp.
+    fn iso_days_past(days: i64) -> String {
+        (Utc::now() - chrono::Duration::days(days))
+            .format("%Y-%m-%dT%H:%M:%S%.6fZ")
+            .to_string()
     }
 
-    /// A `ProxyConfig` with `delay_days=7` and a placeholder upstream URL.
-    fn cfg7() -> ProxyConfig {
-        ProxyConfig {
-            delay_days: 7,
-            upstream_url: "https://pypi.org".to_string(),
-        }
+    /// Build a `PyPI` `/pypi/{pkg}/json` response body listing each
+    /// `(version, days_ago)` release.
+    fn pypi_json_body(releases: &[(&str, i64)]) -> String {
+        let entries: Vec<String> = releases
+            .iter()
+            .map(|&(v, days)| {
+                format!(
+                    r#""{v}":[{{"upload_time_iso_8601":"{}"}}]"#,
+                    iso_days_past(days)
+                )
+            })
+            .collect();
+        format!(
+            r#"{{"info":{{"name":"pkg"}},"releases":{{{}}}}}"#,
+            entries.join(",")
+        )
     }
 
-    /// Common test fixtures for `filter_index` tests.
-    struct Fixt {
-        pub db: &'static DatabaseConnection,
-        pub client: reqwest::Client,
-        pub config: ProxyConfig,
-    }
-
-    impl Fixt {
-        async fn new() -> Self {
-            let boot = boot_test::<App>().await.expect("boot failed");
-            let db =
-                Box::leak(Box::new(boot.app_context.db.clone())) as &'static DatabaseConnection;
-            let client = reqwest::Client::new();
-            let config = cfg7();
-            Self { db, client, config }
-        }
-        fn env<'a>(&'a self, pkg: &'a str) -> FilterEnv<'a> {
-            FilterEnv {
-                db: self.db,
-                pypi_client: &self.client,
-                config: &self.config,
-                package: pkg,
-            }
-        }
-    }
-
-    // ── test_approved_by_time ─────────────────────────────────────────────────
-
-    /// A version uploaded 10 days ago passes a 7-day quarantine without any
-    /// manual approval.
-    #[tokio::test]
-    #[serial]
-    async fn test_approved_by_time() {
-        let f = Fixt::new().await;
-        package_versions::insert(f.db, "requests", "2.28.2", days_past(10))
-            .await
-            .expect("insert failed");
-        let index = make_index(&["requests-2.28.2.tar.gz"]);
-        let result = filter_index(f.env("requests"), index)
-            .await
-            .expect("filter failed");
-        assert_eq!(result.files.len(), 1, "version should be approved by time");
-    }
-
-    // ── test_blocked_by_time ──────────────────────────────────────────────────
-
-    /// A version uploaded only 3 days ago does not pass a 7-day quarantine.
-    #[tokio::test]
-    #[serial]
-    async fn test_blocked_by_time() {
-        let f = Fixt::new().await;
-        package_versions::insert(f.db, "requests", "2.31.0", days_past(3))
-            .await
-            .expect("insert failed");
-        let index = make_index(&["requests-2.31.0.tar.gz"]);
-        let result = filter_index(f.env("requests"), index)
-            .await
-            .expect("filter failed");
-        assert_eq!(result.files.len(), 0, "version should be blocked by time");
-    }
-
-    // ── test_approved_by_manual_approval ──────────────────────────────────────
-
-    /// A version uploaded 3 days ago (inside quarantine) is served when a
-    /// manual approval row exists for that specific version.
-    #[tokio::test]
-    #[serial]
-    async fn test_approved_by_manual_approval() {
-        let f = Fixt::new().await;
-        package_versions::insert(f.db, "numpy", "1.26.0", days_past(3))
-            .await
-            .expect("insert failed");
-        package_approvals::insert(f.db, "numpy", "1.26.0", "alice", None)
-            .await
-            .expect("approval insert failed");
-        let index = make_index(&["numpy-1.26.0.tar.gz"]);
-        let result = filter_index(f.env("numpy"), index)
-            .await
-            .expect("filter failed");
-        assert_eq!(
-            result.files.len(),
-            1,
-            "version should be approved via manual approval"
-        );
-    }
-
-    // ── test_manual_approval_does_not_apply_to_other_versions ─────────────────
-
-    /// A manual approval for one specific version must NOT approve a
-    /// different version of the same package — there is no package-wide
-    /// (blanket) approval.
-    #[tokio::test]
-    #[serial]
-    async fn test_manual_approval_does_not_apply_to_other_versions() {
-        let f = Fixt::new().await;
-        package_versions::insert(f.db, "certifi", "2024.2.2", days_past(1))
-            .await
-            .expect("insert v1 failed");
-        package_versions::insert(f.db, "certifi", "2024.6.2", days_past(0))
-            .await
-            .expect("insert v2 failed");
-        package_approvals::insert(f.db, "certifi", "2024.2.2", "bob", None)
-            .await
-            .expect("approval insert failed");
-        let index = make_index(&["certifi-2024.2.2.tar.gz", "certifi-2024.6.2.tar.gz"]);
-        let result = filter_index(f.env("certifi"), index)
-            .await
-            .expect("filter failed");
-        assert_eq!(
-            result.files.len(),
-            1,
-            "only the exactly-approved version should pass"
-        );
-    }
-
-    // ── test_multiple_files_same_version_all_blocked ──────────────────────────
-
-    /// When a version is blocked, *all* of its distribution files (wheel,
-    /// sdist, …) must be stripped together.
-    #[tokio::test]
-    #[serial]
-    async fn test_multiple_files_same_version_all_blocked() {
-        let f = Fixt::new().await;
-        package_versions::insert(f.db, "scipy", "1.13.0", days_past(2))
-            .await
-            .expect("insert failed");
-        let index = make_index(&[
-            "scipy-1.13.0.tar.gz",
-            "scipy-1.13.0-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
-            "scipy-1.13.0-cp312-cp312-macosx_10_9_x86_64.whl",
-        ]);
-        let result = filter_index(f.env("scipy"), index)
-            .await
-            .expect("filter failed");
-        assert_eq!(
-            result.files.len(),
-            0,
-            "all files for a blocked version must be stripped"
-        );
-    }
-
-    // ── test_empty_index_returns_empty ────────────────────────────────────────
-
-    /// An empty [`SimpleIndex`] must come back empty without touching the DB
-    /// or upstream.
-    #[tokio::test]
-    #[serial]
-    async fn test_empty_index_returns_empty() {
-        let f = Fixt::new().await;
-        let index = make_index(&[]);
-        let result = filter_index(f.env("empty-pkg"), index)
-            .await
-            .expect("filter failed");
-        assert!(result.files.is_empty());
-    }
-
-    // ── test_unknown_format_files_pass_through ────────────────────────────────
-
-    /// Files whose filename doesn't match any known format (so
-    /// `version_from_filename` returns `None`) must be included in the
-    /// filtered result unchanged.
-    #[tokio::test]
-    #[serial]
-    async fn test_unknown_format_files_pass_through() {
-        let boot = boot_test::<App>().await.expect("boot failed");
-        let db = &boot.app_context.db;
-
-        let config = ProxyConfig::default();
-        // ".rpm" has no version-extraction logic — it must pass through.
-        let index = make_index(&["something-weird-1.0.rpm"]);
-        let client = reqwest::Client::new();
-
-        let result = filter_index(make_env(db, &client, &config, "weird-pkg"), index)
-            .await
-            .expect("filter failed");
-
-        assert_eq!(
-            result.files.len(),
-            1,
-            "files with unknown formats must pass through"
-        );
-    }
-
-    // ── test_upload_time_fetched_lazily ───────────────────────────────────────
-
-    /// When a version's upload time is not in the DB, `filter_index` must call
-    /// the upstream `/pypi/{package}/json` endpoint, store the result, and
-    /// then evaluate the approval gate.
-    ///
-    /// The mock returns a time that is 10 days old, so with `delay_days = 7`
-    /// the version should be approved.
-    #[tokio::test]
-    #[serial]
-    async fn test_upload_time_fetched_lazily() {
-        let boot = boot_test::<App>().await.expect("boot failed");
-        let db = &boot.app_context.db;
-
-        // Nothing in the DB for this package+version.
-        let mut server = mockito::Server::new_async().await;
-
-        // The mock returns a version uploaded 10 days ago.
-        let ten_days_ago = Utc::now() - chrono::Duration::days(10);
-        let upload_time_str = ten_days_ago.format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string();
-
-        let body = format!(
-            r#"{{
-  "info": {{"name": "pillow"}},
-  "releases": {{
-    "10.3.0": [
-      {{"upload_time_iso_8601": "{upload_time_str}"}}
-    ]
-  }}
-}}"#
-        );
-
-        let mock = server
-            .mock("GET", "/pypi/pillow/json")
-            .with_status(200)
+    /// Register a mock for `GET /pypi/{package}/json` returning `status`+`body`.
+    async fn mock_pypi_json(
+        server: &mut mockito::Server,
+        package: &str,
+        status: usize,
+        body: &str,
+    ) -> mockito::Mock {
+        server
+            .mock("GET", format!("/pypi/{package}/json").as_str())
+            .with_status(status)
             .with_header("content-type", "application/json")
             .with_body(body)
             .create_async()
-            .await;
-
-        let config = ProxyConfig {
-            delay_days: 7,
-            upstream_url: server.url(),
-        };
-        let index = make_index(&["Pillow-10.3.0.tar.gz"]);
-        let client = reqwest::Client::new();
-
-        let result = filter_index(make_env(db, &client, &config, "pillow"), index)
             .await
-            .expect("filter failed");
-
-        // The mock must have been called exactly once.
-        mock.assert_async().await;
-
-        // The version should have been approved (10 days > 7-day delay).
-        assert_eq!(
-            result.files.len(),
-            1,
-            "lazily-fetched version should be approved after storing upload time"
-        );
-
-        // The upload time must now be persisted in the DB.
-        let stored = package_versions::find_by_package_version(db, "pillow", "10.3.0")
-            .await
-            .expect("DB query failed");
-        assert!(
-            stored.is_some(),
-            "upload time must be stored in DB after lazy fetch"
-        );
     }
 
-    // ── test_fetch_failure_does_not_block_manual_approvals ────────────────────
-
-    /// When `fetch_upload_times` fails, versions that are already covered by a
-    /// manual approval (or whose upload time is cached in the DB) must still be
-    /// served.  Only the truly *unknown* versions (not in DB, not manually
-    /// approved) are blocked.
-    ///
-    /// Before the fix, `filter_index` propagated the fetch error via `?`,
-    /// which meant even manually-approved packages would return an error when
-    /// upstream was unreachable and any version was missing from the DB.
-    #[tokio::test]
-    #[serial]
-    async fn test_fetch_failure_does_not_block_manual_approvals() {
-        let boot = boot_test::<App>().await.expect("boot failed");
-        let db = &boot.app_context.db;
-
-        // "1.0.0" is cached in the DB (old enough to pass time gate).
-        package_versions::insert(db, "fi-fetch-fail-pkg", "1.0.0", days_past(10))
-            .await
-            .expect("insert failed");
-
-        // "2.0.0" is brand-new and NOT in the DB — normally requires a fetch.
-        // An exact-version approval means it should be served regardless.
-        package_approvals::insert(db, "fi-fetch-fail-pkg", "2.0.0", "alice", None)
-            .await
-            .expect("approval insert failed");
-
-        let mut server = mockito::Server::new_async().await;
-        // Upstream returns 503 for the JSON endpoint.
-        let mock = server
-            .mock("GET", "/pypi/fi-fetch-fail-pkg/json")
-            .with_status(503)
-            .with_body("Service Unavailable")
-            .create_async()
-            .await;
-
-        let config = ProxyConfig {
-            delay_days: 7,
-            upstream_url: server.url(),
-        };
-        let index = make_index(&[
-            "fi-fetch-fail-pkg-1.0.0.tar.gz",
-            "fi-fetch-fail-pkg-2.0.0.tar.gz",
-        ]);
-        let client = reqwest::Client::new();
-
-        // Must succeed (not propagate the upstream error).
-        let result = filter_index(make_env(db, &client, &config, "fi-fetch-fail-pkg"), index)
-            .await
-            .expect("filter_index should not fail on upstream error");
-
-        mock.assert_async().await;
-
-        // Both files must be present: 1.0.0 via time-gate, 2.0.0 via exact-version approval.
-        assert_eq!(
-            result.files.len(),
-            2,
-            "manually-approved version must be served even when upstream is down"
-        );
-    }
-
-    // ── test_fetch_failure_blocks_unknown_version ─────────────────────────────
-
-    /// When the upstream fetch fails and the version is not in the DB (and has
-    /// no manual approval), `filter_index` must block it — not propagate an
-    /// error to the caller.
-    #[tokio::test]
-    #[serial]
-    async fn test_fetch_failure_blocks_unknown_version() {
-        let boot = boot_test::<App>().await.expect("boot failed");
-        let db = &boot.app_context.db;
-
-        // "3.0.0" is NOT in the DB and has no manual approval.
-        let mut server = mockito::Server::new_async().await;
-        let mock = server
-            .mock("GET", "/pypi/ghost-fi-pkg/json")
-            .with_status(503)
-            .with_body("Service Unavailable")
-            .create_async()
-            .await;
-
-        let config = ProxyConfig {
-            delay_days: 7,
-            upstream_url: server.url(),
-        };
-        let index = make_index(&["ghost-fi-pkg-3.0.0.tar.gz"]);
-        let client = reqwest::Client::new();
-
-        let result = filter_index(make_env(db, &client, &config, "ghost-fi-pkg"), index)
-            .await
-            .expect("filter_index should not fail on upstream error");
-
-        mock.assert_async().await;
-
-        assert_eq!(
-            result.files.len(),
-            0,
-            "version with unknown upload time and failed fetch must be blocked"
-        );
-    }
-
-    // ── test_delay_days_zero_filter_index ─────────────────────────────────────
-
-    /// With `delay_days = 0` every version whose upload time is in the DB is
-    /// immediately approved, including one uploaded moments ago.
-    #[tokio::test]
-    #[serial]
-    async fn test_delay_days_zero_filter_index() {
-        let boot = boot_test::<App>().await.expect("boot failed");
-        let db = &boot.app_context.db;
-
-        package_versions::insert(db, "fi-zero-pkg", "1.0.0", days_past(0))
-            .await
-            .expect("insert failed");
-
-        let config = ProxyConfig {
-            delay_days: 0,
-            upstream_url: "http://unused.invalid".to_string(),
-        };
-        let index = make_index(&["fi-zero-pkg-1.0.0.tar.gz"]);
-        let client = reqwest::Client::new();
-
-        let result = filter_index(make_env(db, &client, &config, "fi-zero-pkg"), index)
-            .await
-            .expect("filter failed");
-
-        assert_eq!(
-            result.files.len(),
-            1,
-            "delay_days=0 should approve all versions with a known upload time"
-        );
-    }
-
-    // ── test_lazy_fetch_only_inserts_missing_versions (D2) ────────────────────
-
-    /// When some requested versions are already cached and others are
-    /// missing, the single upstream fetch (triggered by the missing ones)
-    /// must only *insert* rows for the versions that were actually missing
-    /// from the DB — not for the one that was already cached — even though
-    /// the upstream response contains the package's full release history
-    /// (which incidentally includes the already-cached version too). The
-    /// in-memory approval decision is still based on the *full* fetched
-    /// result, so a stale cache entry is naturally refreshed for the current
-    /// request without a redundant DB write.
-    #[tokio::test]
-    #[serial]
-    async fn test_lazy_fetch_only_inserts_missing_versions() {
-        let boot = boot_test::<App>().await.expect("boot failed");
-        let db = &boot.app_context.db;
-
-        // "1.0.0" is cached as uploaded 20 days ago (approved under a 7-day delay).
-        let original_cached = days_past(20);
-        package_versions::insert(db, "d2-pkg", "1.0.0", original_cached)
-            .await
-            .expect("seed cached version failed");
-
-        // "2.0.0" is NOT cached — this triggers the upstream fetch.
-        let mut server = mockito::Server::new_async().await;
-        // Upstream's full release history reports BOTH versions: "1.0.0" with
-        // a *fresh* (1-day-old) timestamp that would flip its approval, and
-        // "2.0.0" with a 10-day-old timestamp (old enough to clear a 7-day delay).
-        let one_day_ago = (Utc::now() - chrono::Duration::days(1))
-            .format("%Y-%m-%dT%H:%M:%S%.6fZ")
-            .to_string();
-        let ten_days_ago = (Utc::now() - chrono::Duration::days(10))
-            .format("%Y-%m-%dT%H:%M:%S%.6fZ")
-            .to_string();
-        let body = format!(
-            r#"{{
-  "info": {{"name": "d2-pkg"}},
-  "releases": {{
-    "1.0.0": [{{"upload_time_iso_8601": "{one_day_ago}"}}],
-    "2.0.0": [{{"upload_time_iso_8601": "{ten_days_ago}"}}]
-  }}
-}}"#
-        );
-        let mock = server
-            .mock("GET", "/pypi/d2-pkg/json")
-            .with_status(200)
-            .with_header("content-type", "application/json")
-            .with_body(body)
-            .create_async()
-            .await;
-
-        let config = ProxyConfig {
-            delay_days: 7,
-            upstream_url: server.url(),
-        };
-        let index = make_index(&["d2-pkg-1.0.0.tar.gz", "d2-pkg-2.0.0.tar.gz"]);
-        let client = reqwest::Client::new();
-
-        let result = filter_index(make_env(db, &client, &config, "d2-pkg"), index)
-            .await
-            .expect("filter failed");
-
-        mock.assert_async().await;
-
-        // "1.0.0"'s in-memory approval now reflects the *fresh* fetched
-        // timestamp (1 day old), so it is blocked despite the stale 20-day-old
-        // cache entry; "2.0.0" is approved via the newly fetched, 10-day-old
-        // timestamp.
-        assert_eq!(
-            result.files.len(),
-            1,
-            "only the truly-old version (2.0.0) should be approved"
-        );
-        assert!(result.files[0].filename.contains("2.0.0"));
-
-        // The DB row for the already-cached "1.0.0" must remain untouched —
-        // the fetch must not have (re-)inserted it. Compare with a tolerance
-        // rather than exact equality to avoid depending on sub-second
-        // round-trip precision through SQLite storage.
-        let row = package_versions::find_by_package_version(db, "d2-pkg", "1.0.0")
-            .await
-            .expect("query failed")
-            .expect("row must still exist");
-        let drift = (row.uploaded_at - original_cached).num_seconds().abs();
-        assert!(
-            drift < 5,
-            "cached version's DB row must not be re-inserted/overwritten \
-             (drift: {drift}s, stored: {:?}, original: {original_cached:?})",
-            row.uploaded_at
-        );
-
-        // The truly-missing "2.0.0" must now be persisted with the fetched value.
-        let new_row = package_versions::find_by_package_version(db, "d2-pkg", "2.0.0")
-            .await
-            .expect("query failed");
-        assert!(
-            new_row.is_some(),
-            "missing version must be persisted after the lazy fetch"
-        );
-    }
-
-    // ========================================================================
-    // Tests for approved_versions
-    // ========================================================================
-
-    /// Helper: naive datetime  in the future (positive) or past (negative).
-    fn from_now(days: i64) -> chrono::NaiveDateTime {
-        (Utc::now() + chrono::Duration::days(days)).naive_utc()
-    }
-
-    // -- approved_by_time ---------------------------------------------------
-
-    /// A version whose `uploaded_at` is older than the delay window is approved.
-    #[tokio::test]
-    #[serial]
-    async fn av_approved_by_time() {
-        let boot = boot_test::<App>().await.expect("boot failed");
-        let db = &boot.app_context.db;
-        let client = reqwest::Client::new();
-        let config = ProxyConfig {
-            delay_days: 7,
-            upstream_url: "http://unused.invalid".to_string(),
-        };
-
-        // 10 days old -> older than 7-day delay
-        package_versions::insert(db, "av-old-pkg", "1.0.0", days_past(10))
-            .await
-            .expect("insert failed");
-
-        let result = approved_versions(make_env(db, &client, &config, "av-old-pkg"), &["1.0.0"])
-            .await
-            .expect("filter failed");
-
-        assert_eq!(result, vec!["1.0.0"]);
-    }
-
-    // -- not_approved_within_delay ------------------------------------------
-
-    /// A version uploaded within the delay window is NOT approved by time alone.
-    #[tokio::test]
-    #[serial]
-    async fn av_not_approved_within_delay() {
-        let boot = boot_test::<App>().await.expect("boot failed");
-        let db = &boot.app_context.db;
-        let client = reqwest::Client::new();
-        let config = ProxyConfig {
-            delay_days: 7,
-            upstream_url: "http://unused.invalid".to_string(),
-        };
-
-        // Only 2 days old -> within 7-day delay
-        package_versions::insert(db, "av-new-pkg", "2.0.0", from_now(-2))
-            .await
-            .expect("insert failed");
-
-        let result = approved_versions(make_env(db, &client, &config, "av-new-pkg"), &["2.0.0"])
-            .await
-            .expect("filter failed");
-
-        assert!(result.is_empty(), "recent version should not be approved");
-    }
-
-    // -- manual_version_approval --------------------------------------------
-
-    /// A version-specific manual approval overrides the delay window.
-    #[tokio::test]
-    #[serial]
-    async fn av_manual_version_approval() {
-        let boot = boot_test::<App>().await.expect("boot failed");
-        let db = &boot.app_context.db;
-        let client = reqwest::Client::new();
-        let config = ProxyConfig {
-            delay_days: 30,
-            upstream_url: "http://unused.invalid".to_string(),
-        };
-
-        // 1 day old -> would be blocked by 30-day delay
-        package_versions::insert(db, "av-manual-pkg", "3.0.0", from_now(-1))
-            .await
-            .expect("insert failed");
-        package_approvals::insert(db, "av-manual-pkg", "3.0.0", "alice", None)
-            .await
-            .expect("approval insert failed");
-
-        let result = approved_versions(make_env(db, &client, &config, "av-manual-pkg"), &["3.0.0"])
-            .await
-            .expect("filter failed");
-
-        assert_eq!(result, vec!["3.0.0"]);
-    }
-
-    // -- approval_is_version_specific_only -----------------------------------
-
-    /// An approval for one version does NOT approve a different version of
-    /// the same package — there is no package-wide (blanket) approval.
-    #[tokio::test]
-    #[serial]
-    async fn av_approval_is_version_specific_only() {
-        let boot = boot_test::<App>().await.expect("boot failed");
-        let db = &boot.app_context.db;
-        let client = reqwest::Client::new();
-        let config = ProxyConfig {
-            delay_days: 30,
-            upstream_url: "http://unused.invalid".to_string(),
-        };
-
-        // Both recent versions would be blocked by 30-day delay
-        package_versions::insert(db, "av-specific-pkg", "1.0.0", from_now(-1))
-            .await
-            .expect("insert v1 failed");
-        package_versions::insert(db, "av-specific-pkg", "1.1.0", from_now(-1))
-            .await
-            .expect("insert v2 failed");
-        // Approval for only "1.0.0" — must not cover "1.1.0".
-        package_approvals::insert(db, "av-specific-pkg", "1.0.0", "bob", None)
-            .await
-            .expect("approval insert failed");
-
-        let result = approved_versions(
-            make_env(db, &client, &config, "av-specific-pkg"),
-            &["1.0.0", "1.1.0"],
-        )
-        .await
-        .expect("filter failed");
-
-        assert_eq!(
-            result,
-            vec!["1.0.0"],
-            "only the exactly-approved version should be approved"
-        );
-    }
-
-    // -- mixed_versions -----------------------------------------------------
-
-    /// Mixed bag: only the approved subset is returned.
-    #[tokio::test]
-    #[serial]
-    async fn av_mixed_versions() {
-        let boot = boot_test::<App>().await.expect("boot failed");
-        let db = &boot.app_context.db;
-        let client = reqwest::Client::new();
-        let config = ProxyConfig {
-            delay_days: 7,
-            upstream_url: "http://unused.invalid".to_string(),
-        };
-
-        // old: 10 days -> approved by time
-        package_versions::insert(db, "av-mix-pkg", "1.0.0", days_past(10))
-            .await
-            .expect("insert v1 failed");
-        // recent: 1 day -> blocked
-        package_versions::insert(db, "av-mix-pkg", "1.1.0", from_now(-1))
-            .await
-            .expect("insert v2 failed");
-        // recent + manual approval -> approved
-        package_versions::insert(db, "av-mix-pkg", "1.2.0", from_now(-1))
-            .await
-            .expect("insert v3 failed");
-        package_approvals::insert(db, "av-mix-pkg", "1.2.0", "carol", None)
-            .await
-            .expect("approval insert failed");
-
-        let result = approved_versions(
-            FilterEnv {
-                db,
-                pypi_client: &client,
-                config: &config,
-                package: "av-mix-pkg",
-            },
-            &["1.0.0", "1.1.0", "1.2.0"],
-        )
-        .await
-        .expect("filter failed");
-
-        assert_eq!(result.len(), 2);
-        assert!(result.contains(&"1.0.0".to_owned()));
-        assert!(!result.contains(&"1.1.0".to_owned()));
-        assert!(result.contains(&"1.2.0".to_owned()));
-    }
-
-    // -- lazy_fetch_unknown_version -----------------------------------------
-
-    /// A version not in the DB is resolved lazily via the mocked HTTP endpoint.
-    #[tokio::test]
-    #[serial]
-    async fn av_lazy_fetch_unknown_version() {
-        let boot = boot_test::<App>().await.expect("boot failed");
-        let db = &boot.app_context.db;
-        let client = reqwest::Client::new();
-
-        let old_dt = (Utc::now() - chrono::Duration::days(10))
-            .format("%Y-%m-%dT%H:%M:%S%.6fZ")
-            .to_string();
-
-        let mut server = mockito::Server::new_async().await;
-        let body = format!(
-            r#"{{"info":{{"name":"lazyavpkg"}},"releases":{{"5.0.0":[{{"upload_time_iso_8601":"{old_dt}"}}]}}}}"#
-        );
-        let mock = server
-            .mock("GET", "/pypi/lazyavpkg/json")
-            .with_status(200)
-            .with_header("content-type", "application/json")
-            .with_body(&body)
-            .create_async()
-            .await;
-
-        let config = ProxyConfig {
-            delay_days: 7,
-            upstream_url: server.url(),
-        };
-
-        // "5.0.0" is NOT in the DB
-        let result = approved_versions(make_env(db, &client, &config, "lazyavpkg"), &["5.0.0"])
-            .await
-            .expect("filter failed");
-
-        mock.assert_async().await;
-        assert_eq!(
-            result,
-            vec!["5.0.0"],
-            "10-day-old version should be approved"
-        );
-
-        // Verify persistence
-        let row = package_versions::find_by_package_version(db, "lazyavpkg", "5.0.0")
-            .await
-            .expect("query failed");
-        assert!(row.is_some(), "version should have been persisted to DB");
-    }
-
-    // -- fetch_failure_treats_unknown_as_not_approved -----------------------
-
-    /// When `fetch_upload_times` fails, unknown versions are not approved.
-    #[tokio::test]
-    #[serial]
-    async fn av_fetch_failure_not_approved() {
-        let boot = boot_test::<App>().await.expect("boot failed");
-        let db = &boot.app_context.db;
-        let client = reqwest::Client::new();
-
-        let mut server = mockito::Server::new_async().await;
-        let mock = server
-            .mock("GET", "/pypi/ghostavpkg/json")
-            .with_status(404)
-            .with_body("Not Found")
-            .create_async()
-            .await;
-
-        let config = ProxyConfig {
-            delay_days: 7,
-            upstream_url: server.url(),
-        };
-
-        // "9.9.9" not in DB, upstream returns 404
-        let result = approved_versions(make_env(db, &client, &config, "ghostavpkg"), &["9.9.9"])
-            .await
-            .expect("filter failed");
-
-        mock.assert_async().await;
-        assert!(
-            result.is_empty(),
-            "unknown version with fetch failure should not be approved"
-        );
-    }
-
-    // -- delay_days_zero ----------------------------------------------------
-
-    /// With `delay_days` = 0, all versions with a known upload time are approved.
-    #[tokio::test]
-    #[serial]
-    async fn av_delay_days_zero() {
-        let boot = boot_test::<App>().await.expect("boot failed");
-        let db = &boot.app_context.db;
-        let client = reqwest::Client::new();
-        let config = ProxyConfig {
-            delay_days: 0,
-            upstream_url: "http://unused.invalid".to_string(),
-        };
-
-        // Uploaded a few seconds ago (days_past(0))
-        package_versions::insert(db, "av-zero-pkg", "0.1.0", days_past(0))
-            .await
-            .expect("insert failed");
-
-        let result = approved_versions(make_env(db, &client, &config, "av-zero-pkg"), &["0.1.0"])
-            .await
-            .expect("filter failed");
-
-        assert_eq!(result, vec!["0.1.0"]);
-    }
-
-    // -- empty_version_list -------------------------------------------------
-
-    /// An empty version list returns an empty result immediately.
-    #[tokio::test]
-    #[serial]
-    async fn av_empty_version_list() {
-        let boot = boot_test::<App>().await.expect("boot failed");
-        let db = &boot.app_context.db;
-        let client = reqwest::Client::new();
-        let config = ProxyConfig {
-            delay_days: 7,
-            upstream_url: "http://unused.invalid".to_string(),
-        };
-
-        let result = approved_versions(
-            FilterEnv {
-                db,
-                pypi_client: &client,
-                config: &config,
-                package: "anyavpkg",
-            },
-            &[],
-        )
-        .await
-        .expect("filter failed");
-
-        assert!(result.is_empty());
-    }
-
-    // -- lazy_fetch_only_inserts_missing_versions (D2, shared-helper coverage) --
-
-    /// Mirrors `test_lazy_fetch_only_inserts_missing_versions` for the
-    /// `approved_versions` entry point, confirming the shared `resolve_approved`
-    /// helper behaves identically for both callers: a cached version's DB row
-    /// is left untouched by the upstream fetch (only the truly-missing version
-    /// is inserted), while the in-memory approval decision for *all* requested
-    /// versions is based on the full fetched release history.
-    #[tokio::test]
-    #[serial]
-    async fn av_lazy_fetch_only_inserts_missing_versions() {
-        let boot = boot_test::<App>().await.expect("boot failed");
-        let db = &boot.app_context.db;
-        let client = reqwest::Client::new();
-
-        let original_cached = days_past(20);
-        package_versions::insert(db, "av-d2-pkg", "1.0.0", original_cached)
-            .await
-            .expect("seed cached version failed");
-
-        let mut server = mockito::Server::new_async().await;
-        let one_day_ago = (Utc::now() - chrono::Duration::days(1))
-            .format("%Y-%m-%dT%H:%M:%S%.6fZ")
-            .to_string();
-        let ten_days_ago = (Utc::now() - chrono::Duration::days(10))
-            .format("%Y-%m-%dT%H:%M:%S%.6fZ")
-            .to_string();
-        let body = format!(
-            r#"{{
-  "info": {{"name": "av-d2-pkg"}},
-  "releases": {{
-    "1.0.0": [{{"upload_time_iso_8601": "{one_day_ago}"}}],
-    "2.0.0": [{{"upload_time_iso_8601": "{ten_days_ago}"}}]
-  }}
-}}"#
-        );
-        let mock = server
-            .mock("GET", "/pypi/av-d2-pkg/json")
-            .with_status(200)
-            .with_header("content-type", "application/json")
-            .with_body(body)
-            .create_async()
-            .await;
-
-        let config = ProxyConfig {
-            delay_days: 7,
-            upstream_url: server.url(),
-        };
-
-        let result = approved_versions(
-            make_env(db, &client, &config, "av-d2-pkg"),
-            &["1.0.0", "2.0.0"],
-        )
-        .await
-        .expect("filter failed");
-
-        mock.assert_async().await;
-
-        assert_eq!(
-            result,
-            vec!["2.0.0"],
-            "only the truly-old version should be approved; the stale cache \
-             entry is superseded by the fresh fetched timestamp"
-        );
-
-        let row = package_versions::find_by_package_version(db, "av-d2-pkg", "1.0.0")
-            .await
-            .expect("query failed")
-            .expect("row must still exist");
-        // Tolerance-based comparison to avoid depending on sub-second
-        // round-trip precision through SQLite storage.
-        let drift = (row.uploaded_at - original_cached).num_seconds().abs();
-        assert!(
-            drift < 5,
-            "cached version's DB row must not be re-inserted/overwritten \
-             (drift: {drift}s, stored: {:?}, original: {original_cached:?})",
-            row.uploaded_at
-        );
-
-        let new_row = package_versions::find_by_package_version(db, "av-d2-pkg", "2.0.0")
-            .await
-            .expect("query failed");
-        assert!(
-            new_row.is_some(),
-            "missing version must be persisted after the lazy fetch"
-        );
-    }
-
-    // ── db_error_paths ────────────────────────────────────────────────────────
-    //
-    // The helpers below connect to a fresh in-memory SQLite database that has
-    // *no* schema.  Every call to SeaORM will return "no such table: …",
-    // which is a genuine DbErr — enough to exercise the `?` error branches
-    // without needing the sea-orm `mock` feature (which is incompatible with
-    // loco-rs because it removes Clone from DatabaseConnection).
-
-    async fn bare_db() -> sea_orm::DatabaseConnection {
+    /// A bare in-memory `SQLite` DB with **no** schema — every `SeaORM` call returns
+    /// "no such table", exercising `?` error branches.
+    async fn bare_db() -> DatabaseConnection {
         sea_orm::Database::connect("sqlite::memory:")
             .await
             .expect("failed to open in-memory SQLite")
     }
 
-    /// `filter_index` propagates a DB error from the batch
-    /// `package_versions::find_upload_times` call inside `resolve_approved`.
-    #[tokio::test]
-    async fn fi_db_error_on_find_by_package_version() {
-        let db = bare_db().await;
-        let client = reqwest::Client::new();
-        let config = ProxyConfig::default();
-        let index = make_index(&["requests-2.32.0.tar.gz"]);
-
-        let result = filter_index(make_env(&db, &client, &config, "requests"), index).await;
-        assert!(
-            result.is_err(),
-            "DB error from find_upload_times must propagate"
-        );
-    }
-
-    /// `approved_versions` propagates a DB error from the batch
-    /// `package_versions::find_upload_times` call inside `resolve_approved`.
-    #[tokio::test]
-    async fn av_db_error_on_find_by_package_version() {
-        let db = bare_db().await;
-        let client = reqwest::Client::new();
-        let config = ProxyConfig::default();
-
-        let result = approved_versions(make_env(&db, &client, &config, "mypkg"), &["1.0.0"]).await;
-        assert!(
-            result.is_err(),
-            "DB error from find_upload_times must propagate"
-        );
-    }
-
-    /// Create a bare `SQLite` DB with only the `package_versions` table and one
-    /// row, so `find_upload_times` succeeds but `find_approved`
-    /// (`package_approvals`) fails with "no such table".
-    async fn db_with_versions_only() -> sea_orm::DatabaseConnection {
+    /// A bare in-memory `SQLite` DB with only `package_versions`, so
+    /// `find_upload_times` succeeds but `find_approved` fails.
+    async fn db_with_versions_only() -> DatabaseConnection {
         use sea_orm::ConnectionTrait;
-        let db = sea_orm::Database::connect("sqlite::memory:")
-            .await
-            .expect("failed to open in-memory SQLite");
+        let db = bare_db().await;
         db.execute_unprepared(
             "CREATE TABLE package_versions (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1281,130 +498,422 @@ mod tests {
         db
     }
 
-    /// `filter_index` propagates a DB error from `find_approved` inside
-    /// `resolve_approved`.
-    ///
-    /// `find_upload_times` returns an empty map (no row), so the version goes
-    /// into `missing` and an upstream fetch is attempted. We make the
-    /// upstream 503 so the fetch error is swallowed (warn only). Then
-    /// `find_approved` is called — but `package_approvals` doesn't exist in
-    /// the bare DB, so it returns a `DbErr`.
-    #[tokio::test]
-    async fn fi_db_error_on_find_by_package() {
-        // DB has package_versions but NOT package_approvals.
-        let db = db_with_versions_only().await;
-        let client = reqwest::Client::new();
+    // ── case tables ───────────────────────────────────────────────────────────
 
-        // Upstream that returns 503 — fetch_upload_times will fail gracefully.
-        let mut server = mockito::Server::new_async().await;
-        let _mock = server
-            .mock("GET", "/pypi/mypkg/json")
-            .with_status(503)
-            .with_body("Service Unavailable")
-            .create_async()
-            .await;
-
-        let config = ProxyConfig {
-            delay_days: 7,
-            upstream_url: server.url(),
-        };
-        let index = make_index(&["mypkg-1.0.0.tar.gz"]);
-
-        let result = filter_index(make_env(&db, &client, &config, "mypkg"), index).await;
-        assert!(
-            result.is_err(),
-            "DB error from find_approved must propagate"
-        );
+    /// DB-only decision paths for `filter_index`: time-gate approve/block,
+    /// exact-version manual approval (and its non-blanket nature), all-files-of-
+    /// a-blocked-version stripped, `delay_days = 0`, the empty-index early
+    /// return, and unknown-format passthrough. Distinct packages avoid row
+    /// collisions in the single shared test DB.
+    fn filter_index_db_cases_data() -> &'static [FilterDbCase] {
+        &[
+            // approved by time: 10 days old clears a 7-day delay.
+            (
+                "fic-requests",
+                7,
+                &[("2.28.2", 10)],
+                &[],
+                &["requests-2.28.2.tar.gz"],
+                1,
+            ),
+            // blocked by time: 3 days old is still inside the 7-day delay.
+            (
+                "fic-req-blocked",
+                7,
+                &[("2.31.0", 3)],
+                &[],
+                &["requests-2.31.0.tar.gz"],
+                0,
+            ),
+            // exact manual approval overrides the delay.
+            (
+                "fic-numpy",
+                7,
+                &[("1.26.0", 3)],
+                &["1.26.0"],
+                &["numpy-1.26.0.tar.gz"],
+                1,
+            ),
+            // approval is not blanket: only the named version passes.
+            (
+                "fic-certifi",
+                7,
+                &[("2024.2.2", 1), ("2024.6.2", 0)],
+                &["2024.2.2"],
+                &["certifi-2024.2.2.tar.gz", "certifi-2024.6.2.tar.gz"],
+                1,
+            ),
+            // all distribution files of a blocked version are stripped together.
+            (
+                "fic-scipy",
+                7,
+                &[("1.13.0", 2)],
+                &[],
+                &[
+                    "scipy-1.13.0.tar.gz",
+                    "scipy-1.13.0-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+                    "scipy-1.13.0-cp312-cp312-macosx_10_9_x86_64.whl",
+                ],
+                0,
+            ),
+            // delay_days = 0 approves a version uploaded moments ago.
+            (
+                "fic-zero",
+                0,
+                &[("1.0.0", 0)],
+                &[],
+                &["fic-zero-1.0.0.tar.gz"],
+                1,
+            ),
+            // an empty index comes back empty without touching DB/upstream
+            // (exercises `filter_index`'s early return).
+            ("fic-empty", 0, &[], &[], &[], 0),
+            // files whose filename doesn't match any known format (here `.rpm`,
+            // so `version_from_filename` returns `None`) always pass through.
+            ("fic-weird", 7, &[], &[], &["something-weird-1.0.rpm"], 1),
+        ]
     }
 
-    /// `approved_versions` propagates a DB error from `find_approved` inside
-    /// `resolve_approved`.
-    #[tokio::test]
-    async fn av_db_error_on_find_by_package() {
-        // DB has package_versions but NOT package_approvals.
-        let db = db_with_versions_only().await;
-        let client = reqwest::Client::new();
-
-        // Upstream that returns 503 — fetch_upload_times will fail gracefully.
-        let mut server = mockito::Server::new_async().await;
-        let _mock = server
-            .mock("GET", "/pypi/mypkg2/json")
-            .with_status(503)
-            .with_body("Service Unavailable")
-            .create_async()
-            .await;
-
-        let config = ProxyConfig {
-            delay_days: 7,
-            upstream_url: server.url(),
-        };
-
-        let result = approved_versions(make_env(&db, &client, &config, "mypkg2"), &["1.0.0"]).await;
-        assert!(
-            result.is_err(),
-            "DB error from find_approved must propagate"
-        );
+    /// DB-only decision paths for `approved_versions`: time-gate approve/block,
+    /// exact-version manual approval overriding the delay, non-blanket
+    /// approvals, a mixed bag (approved subset returned in order), and
+    /// `delay_days = 0`.
+    fn approved_versions_db_cases_data() -> &'static [ApprovedDbCase] {
+        &[
+            // approved by time.
+            (
+                "av-old-pkg",
+                7,
+                &[("1.0.0", 10)],
+                &[],
+                &["1.0.0"],
+                &["1.0.0"],
+            ),
+            // within delay → not approved.
+            ("av-new-pkg", 7, &[("2.0.0", 2)], &[], &["2.0.0"], &[]),
+            // exact manual approval overrides a 30-day delay.
+            (
+                "av-manual-pkg",
+                30,
+                &[("3.0.0", 1)],
+                &["3.0.0"],
+                &["3.0.0"],
+                &["3.0.0"],
+            ),
+            // approval is version-specific, not blanket.
+            (
+                "av-specific-pkg",
+                30,
+                &[("1.0.0", 1), ("1.1.0", 1)],
+                &["1.0.0"],
+                &["1.0.0", "1.1.0"],
+                &["1.0.0"],
+            ),
+            // mixed bag: only the approved subset comes back, in order.
+            (
+                "av-mix-pkg",
+                7,
+                &[("1.0.0", 10), ("1.1.0", 1), ("1.2.0", 1)],
+                &["1.2.0"],
+                &["1.0.0", "1.1.0", "1.2.0"],
+                &["1.0.0", "1.2.0"],
+            ),
+            // delay_days = 0 approves a moments-old version.
+            (
+                "av-zero-pkg",
+                0,
+                &[("0.1.0", 0)],
+                &[],
+                &["0.1.0"],
+                &["0.1.0"],
+            ),
+        ]
     }
 
-    /// A version is missing from the DB, the upstream fetch succeeds but the
-    /// fetched release history does NOT include that version, so it stays
-    /// absent from `upload_times` in `resolve_approved` and the version is
-    /// not approved.
+    /// Lazy-fetch paths for `filter_index`: a successful fetch that persists an
+    /// approved version, and a failed fetch (upstream error swallowed) that
+    /// blocks the unknown version.
+    fn filter_index_fetch_cases_data() -> &'static [FilterFetchCase] {
+        &[
+            // 200 + a 10-day-old version → approved and persisted.
+            (
+                "pillow",
+                200,
+                &[("10.3.0", 10)],
+                &["Pillow-10.3.0.tar.gz"],
+                1,
+                Some("10.3.0"),
+            ),
+            // 503 → fetch error swallowed, unknown version blocked.
+            (
+                "ghost-fi-pkg",
+                503,
+                &[],
+                &["ghost-fi-pkg-3.0.0.tar.gz"],
+                0,
+                None,
+            ),
+        ]
+    }
+
+    /// Lazy-fetch paths for `approved_versions`: a successful fetch that
+    /// approves and persists an unknown version; a failed fetch that leaves the
+    /// unknown version not approved; and a successful fetch whose release
+    /// history omits the requested version (so it stays unknown).
+    fn approved_versions_fetch_cases_data() -> &'static [ApprovedFetchCase] {
+        &[
+            // 200 + a 10-day-old version → approved and persisted.
+            (
+                "lazyavpkg",
+                200,
+                &[("5.0.0", 10)],
+                &["5.0.0"],
+                &["5.0.0"],
+                Some("5.0.0"),
+            ),
+            // 404 → fetch error swallowed, unknown version not approved.
+            ("ghostavpkg", 404, &[], &["9.9.9"], &[], None),
+            // 200 but the requested version is absent → stays unknown.
+            ("orphanpkg", 200, &[("99.0.0", 3650)], &["1.0.0"], &[], None),
+        ]
+    }
+
+    // ── table-driven tests ────────────────────────────────────────────────────
+
     #[tokio::test]
     #[serial]
-    async fn av_version_missing_from_upstream_response() {
-        let boot = boot_test::<App>().await.expect("boot failed");
-        let db = &boot.app_context.db;
-        let client = reqwest::Client::new();
+    async fn filter_index_db_cases() {
+        for &(package, delay_days, versions, approvals, files, expected) in
+            filter_index_db_cases_data()
+        {
+            let fx = booted(delay_days, "http://unused.invalid", package).await;
+            fx.seed(versions, approvals).await;
+            let result = fx.filter(files).await;
+            assert_eq!(
+                result.files.len(),
+                expected,
+                "[{package}] unexpected surviving file count"
+            );
+        }
+    }
 
+    #[tokio::test]
+    #[serial]
+    async fn approved_versions_db_cases() {
+        for &(package, delay_days, versions, approvals, query, expected) in
+            approved_versions_db_cases_data()
+        {
+            let fx = booted(delay_days, "http://unused.invalid", package).await;
+            fx.seed(versions, approvals).await;
+            let result = fx.approved(query).await;
+            let want: Vec<String> = expected.iter().map(|&v| v.to_owned()).collect();
+            assert_eq!(result, want, "[{package}] unexpected approved set");
+        }
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn filter_index_fetch_cases() {
+        for &(package, status, releases, files, expected, persist) in
+            filter_index_fetch_cases_data()
+        {
+            let mut server = mockito::Server::new_async().await;
+            let mock =
+                mock_pypi_json(&mut server, package, status, &pypi_json_body(releases)).await;
+            let fx = booted(7, &server.url(), package).await;
+            let result = fx.filter(files).await;
+            mock.assert_async().await;
+            assert_eq!(
+                result.files.len(),
+                expected,
+                "[{package}] unexpected surviving file count"
+            );
+            if let Some(version) = persist {
+                fx.assert_cached(version, true).await;
+            }
+        }
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn approved_versions_fetch_cases() {
+        for &(package, status, releases, query, expected, persist) in
+            approved_versions_fetch_cases_data()
+        {
+            let mut server = mockito::Server::new_async().await;
+            let mock =
+                mock_pypi_json(&mut server, package, status, &pypi_json_body(releases)).await;
+            let fx = booted(7, &server.url(), package).await;
+            let result = fx.approved(query).await;
+            mock.assert_async().await;
+            let want: Vec<String> = expected.iter().map(|&v| v.to_owned()).collect();
+            assert_eq!(result, want, "[{package}] unexpected approved set");
+            if let Some(version) = persist {
+                fx.assert_cached(version, true).await;
+            }
+        }
+    }
+
+    // ── targeted tests ────────────────────────────────────────────────────────
+
+    /// When `fetch_upload_times` fails, versions already covered by a manual
+    /// approval (or cached in the DB) must still be served; only truly-unknown
+    /// versions are blocked. The upstream error must not propagate via `?`.
+    #[tokio::test]
+    #[serial]
+    async fn fetch_failure_does_not_block_manual_approvals() {
         let mut server = mockito::Server::new_async().await;
-        // Upstream returns 200 but with a DIFFERENT version than what we asked for.
-        let body = r#"{
-  "info": {"name": "orphanpkg"},
-  "releases": {
-    "99.0.0": [{"upload_time_iso_8601": "2020-01-01T00:00:00.000000Z"}]
-  }
-}"#;
-        let mock = server
-            .mock("GET", "/pypi/orphanpkg/json")
-            .with_status(200)
-            .with_header("content-type", "application/json")
-            .with_body(body)
-            .create_async()
+        let mock =
+            mock_pypi_json(&mut server, "fi-fetch-fail-pkg", 503, "Service Unavailable").await;
+
+        let fx = booted(7, &server.url(), "fi-fetch-fail-pkg").await;
+        // "1.0.0" is cached (old enough to pass the time gate); "2.0.0" is
+        // brand-new and NOT in the DB, but has an exact-version approval.
+        fx.seed(&[("1.0.0", 10)], &["2.0.0"]).await;
+
+        let result = fx
+            .filter(&[
+                "fi-fetch-fail-pkg-1.0.0.tar.gz",
+                "fi-fetch-fail-pkg-2.0.0.tar.gz",
+            ])
             .await;
-
-        let config = ProxyConfig {
-            delay_days: 7,
-            upstream_url: server.url(),
-        };
-
-        // "1.0.0" is NOT in the DB and NOT returned by upstream.
-        let result = approved_versions(make_env(db, &client, &config, "orphanpkg"), &["1.0.0"])
-            .await
-            .expect("filter failed");
-
         mock.assert_async().await;
-        // "1.0.0" remains unknown → not approved.
-        assert!(
-            result.is_empty(),
-            "version absent from upstream response should not be approved"
+
+        // Both files present: 1.0.0 via time-gate, 2.0.0 via exact-version approval.
+        assert_eq!(
+            result.files.len(),
+            2,
+            "manually-approved version must be served even when upstream is down"
         );
     }
 
-    /// `approved_versions` propagates a DB error from `find_upload_times`
-    /// when the database has no schema (bare in-memory `SQLite`). This also
-    /// acts as a regression guard for the error-propagation path through
-    /// `approved_versions`.
+    /// D2: when some requested versions are cached and others are missing, the
+    /// single upstream fetch inserts rows *only* for the missing versions, while
+    /// the in-memory approval decision uses the *full* fetched result. The
+    /// cached "1.0.0" row (20 days old) must stay untouched even though upstream
+    /// reports it fresh; only "2.0.0" is persisted.
     #[tokio::test]
-    async fn av_db_error_on_find_by_package_bare() {
-        let db = bare_db().await;
-        let client = reqwest::Client::new();
-        let config = ProxyConfig::default();
+    #[serial]
+    async fn filter_index_lazy_fetch_only_inserts_missing_versions() {
+        let mut server = mockito::Server::new_async().await;
+        let body = pypi_json_body(&[("1.0.0", 1), ("2.0.0", 10)]);
+        let mock = mock_pypi_json(&mut server, "d2-pkg", 200, &body).await;
 
-        let result = approved_versions(make_env(&db, &client, &config, "mypkg2"), &["1.0.0"]).await;
+        let fx = booted(7, &server.url(), "d2-pkg").await;
+        let original_cached = days_past(20);
+        fx.cache("1.0.0", original_cached).await;
+
+        let result = fx
+            .filter(&["d2-pkg-1.0.0.tar.gz", "d2-pkg-2.0.0.tar.gz"])
+            .await;
+        mock.assert_async().await;
+
+        assert_eq!(
+            result.files.len(),
+            1,
+            "only the truly-old version (2.0.0) should be approved"
+        );
+        assert!(result.files[0].filename.contains("2.0.0"));
+
+        // The already-cached "1.0.0" row must remain untouched (tolerance-based
+        // to avoid depending on sub-second SQLite round-trip precision).
+        let stored = fx.cached_uploaded_at("1.0.0").await;
+        let drift = (stored - original_cached).num_seconds().abs();
         assert!(
-            result.is_err(),
-            "DB error must propagate from approved_versions"
+            drift < 5,
+            "cached version's DB row must not be re-inserted/overwritten \
+             (drift: {drift}s, stored: {stored:?}, original: {original_cached:?})"
+        );
+
+        // The truly-missing "2.0.0" must now be persisted.
+        fx.assert_cached("2.0.0", true).await;
+    }
+
+    /// Mirrors [`filter_index_lazy_fetch_only_inserts_missing_versions`] for the
+    /// `approved_versions` entry point, confirming the shared `resolve_approved`
+    /// helper behaves identically for both callers.
+    #[tokio::test]
+    #[serial]
+    async fn approved_versions_lazy_fetch_only_inserts_missing_versions() {
+        let mut server = mockito::Server::new_async().await;
+        let body = pypi_json_body(&[("1.0.0", 1), ("2.0.0", 10)]);
+        let mock = mock_pypi_json(&mut server, "av-d2-pkg", 200, &body).await;
+
+        let fx = booted(7, &server.url(), "av-d2-pkg").await;
+        let original_cached = days_past(20);
+        fx.cache("1.0.0", original_cached).await;
+
+        let result = fx.approved(&["1.0.0", "2.0.0"]).await;
+        mock.assert_async().await;
+
+        assert_eq!(
+            result,
+            vec!["2.0.0"],
+            "only the truly-old version should be approved; the stale cache \
+             entry is superseded by the fresh fetched timestamp"
+        );
+
+        let stored = fx.cached_uploaded_at("1.0.0").await;
+        let drift = (stored - original_cached).num_seconds().abs();
+        assert!(
+            drift < 5,
+            "cached version's DB row must not be re-inserted/overwritten \
+             (drift: {drift}s, stored: {stored:?}, original: {original_cached:?})"
+        );
+
+        fx.assert_cached("2.0.0", true).await;
+    }
+
+    // ── DB-error propagation ──────────────────────────────────────────────────
+    //
+    // These wrap bare/partial in-memory SQLite DBs so SeaORM returns genuine
+    // `DbErr`s ("no such table"), exercising the `?` error branches without the
+    // sea-orm `mock` feature (which is incompatible with loco-rs).
+
+    /// Both public entry points propagate a DB error from the batch
+    /// `find_upload_times` call inside `resolve_approved`.
+    #[tokio::test]
+    async fn find_upload_times_db_error_propagates() {
+        let fx = wrap(bare_db().await, "http://unused.invalid", "requests");
+
+        let fi = filter_index(fx.env(), make_index(&["requests-2.32.0.tar.gz"])).await;
+        assert!(
+            fi.is_err(),
+            "filter_index must propagate find_upload_times DB error"
+        );
+
+        let av = approved_versions(fx.env(), &["1.0.0"]).await;
+        assert!(
+            av.is_err(),
+            "approved_versions must propagate find_upload_times DB error"
+        );
+    }
+
+    /// Both public entry points propagate a DB error from `find_approved`
+    /// inside `resolve_approved`.
+    ///
+    /// `find_upload_times` returns an empty map (no row), so the version goes
+    /// into `missing` and an upstream fetch is attempted. The upstream 503s so
+    /// the fetch error is swallowed (warn only). Then `find_approved` is
+    /// called — but `package_approvals` doesn't exist, so it returns a `DbErr`.
+    #[tokio::test]
+    async fn find_approved_db_error_propagates() {
+        let mut server = mockito::Server::new_async().await;
+        // Both entry points below trigger a fetch, so the mock is hit more than
+        // once; we only need it to answer, not to assert an exact hit count.
+        let _mock = mock_pypi_json(&mut server, "mypkg", 503, "Service Unavailable").await;
+        let fx = wrap(db_with_versions_only().await, &server.url(), "mypkg");
+
+        let fi = filter_index(fx.env(), make_index(&["mypkg-1.0.0.tar.gz"])).await;
+        assert!(
+            fi.is_err(),
+            "filter_index must propagate find_approved DB error"
+        );
+
+        let av = approved_versions(fx.env(), &["1.0.0"]).await;
+        assert!(
+            av.is_err(),
+            "approved_versions must propagate find_approved DB error"
         );
     }
 }

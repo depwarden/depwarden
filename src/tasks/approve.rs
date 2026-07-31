@@ -59,12 +59,9 @@ pub enum ApproveOutcome {
 /// before either has written its row). Any other DB error propagates.
 pub async fn approve_version(
     db: &sea_orm::DatabaseConnection,
-    package: &str,
-    version: &str,
-    by: &str,
-    note: Option<&str>,
+    approval: crate::models::package_approvals::NewApproval<'_>,
 ) -> Result<ApproveOutcome, sea_orm::DbErr> {
-    match crate::models::package_approvals::insert(db, package, version, by, note).await {
+    match crate::models::package_approvals::insert(db, approval).await {
         Ok(_) => Ok(ApproveOutcome::Inserted),
         Err(err)
             if matches!(
@@ -106,7 +103,13 @@ impl task::Task for Approve {
 
         let db = &app_context.db;
 
-        let outcome = approve_version(db, package, version, by, note.map(String::as_str))
+        let approval = crate::models::package_approvals::NewApproval {
+            package,
+            version,
+            approved_by: by,
+            note: note.map(String::as_str),
+        };
+        let outcome = approve_version(db, approval)
             .await
             .map_err(|err| Error::Message(format!("failed to insert approval: {err}")))?;
 
@@ -128,8 +131,24 @@ impl task::Task for Approve {
 mod tests {
     use super::*;
     use crate::app::App;
+    use crate::models::package_approvals::NewApproval;
     use loco_rs::{boot::BootResult, task::Task as _, testing::prelude::boot_test};
     use serial_test::serial;
+
+    /// Build a `NewApproval` with less positional noise at the call sites.
+    fn approval<'a>(
+        package: &'a str,
+        version: &'a str,
+        by: &'a str,
+        note: Option<&'a str>,
+    ) -> NewApproval<'a> {
+        NewApproval {
+            package,
+            version,
+            approved_by: by,
+            note,
+        }
+    }
 
     // -- unit-style helpers --------------------------------------------------
 
@@ -147,40 +166,25 @@ mod tests {
         assert!(!result);
     }
 
-    /// `already_approved` returns true after an approval is inserted.
+    /// `already_approved` matches only the exact inserted `(package, version)`
+    /// pair: true for the same version, false for a different one.
     #[tokio::test]
     #[serial]
-    async fn test_already_approved_returns_true_after_insert() {
+    async fn test_already_approved_matches_exact_pair() {
         let boot: BootResult = boot_test::<App>().await.expect("boot failed");
         let db = &boot.app_context.db;
 
-        crate::models::package_approvals::insert(db, "requests", "2.32.0", "alice", None)
+        crate::models::package_approvals::insert(db, approval("flask", "2.0.0", "bob", None))
             .await
             .expect("insert failed");
 
-        let result = already_approved(db, "requests", "2.32.0")
-            .await
-            .expect("query failed");
-
-        assert!(result);
-    }
-
-    /// `already_approved` does not match a different version.
-    #[tokio::test]
-    #[serial]
-    async fn test_already_approved_different_version_is_false() {
-        let boot: BootResult = boot_test::<App>().await.expect("boot failed");
-        let db = &boot.app_context.db;
-
-        crate::models::package_approvals::insert(db, "flask", "2.0.0", "bob", None)
-            .await
-            .expect("insert failed");
-
-        let result = already_approved(db, "flask", "3.0.0")
-            .await
-            .expect("query failed");
-
-        assert!(!result);
+        // (query_version, expected) — same version matches, other does not.
+        for (version, expected) in [("2.0.0", true), ("3.0.0", false)] {
+            let result = already_approved(db, "flask", version)
+                .await
+                .expect("query failed");
+            assert_eq!(result, expected, "version {version} match mismatch");
+        }
     }
 
     /// `approve_version` inserts a new row and reports `Inserted`.
@@ -190,7 +194,7 @@ mod tests {
         let boot: BootResult = boot_test::<App>().await.expect("boot failed");
         let db = &boot.app_context.db;
 
-        let outcome = approve_version(db, "requests", "2.32.0", "alice", Some("ok"))
+        let outcome = approve_version(db, approval("requests", "2.32.0", "alice", Some("ok")))
             .await
             .expect("approve failed");
 
@@ -206,10 +210,10 @@ mod tests {
         let boot: BootResult = boot_test::<App>().await.expect("boot failed");
         let db = &boot.app_context.db;
 
-        approve_version(db, "flask", "3.0.0", "alice", None)
+        approve_version(db, approval("flask", "3.0.0", "alice", None))
             .await
             .expect("first approve failed");
-        let outcome = approve_version(db, "flask", "3.0.0", "bob", None)
+        let outcome = approve_version(db, approval("flask", "3.0.0", "bob", None))
             .await
             .expect("second approve must be a clean no-op");
 
@@ -232,7 +236,7 @@ mod tests {
             .await
             .expect("in-memory SQLite failed");
 
-        let result = approve_version(&db, "pkg", "1.0.0", "tester", None).await;
+        let result = approve_version(&db, approval("pkg", "1.0.0", "tester", None)).await;
         assert!(
             result.is_err(),
             "DB error must propagate from approve_version"
@@ -314,52 +318,35 @@ mod tests {
         assert_eq!(rows[0].note, Some("verified safe".to_string()));
     }
 
-    /// Missing required arg returns an error.
+    /// Each of the three required args (`package`, `version`, `by`), when
+    /// omitted, makes `run()` return an error. One case per missing arg.
     #[tokio::test]
     #[serial]
-    async fn test_run_missing_package_arg_returns_error() {
+    async fn test_run_missing_required_arg_returns_error() {
         let boot: BootResult = boot_test::<App>().await.expect("boot failed");
         let ctx = &boot.app_context;
 
-        let vars = task::Vars::from_cli_args(vec![
-            ("version".to_string(), "1.0.0".to_string()),
-            ("by".to_string(), "alice".to_string()),
-        ]);
+        // (missing arg name, the args that ARE supplied)
+        let cases = [
+            ("package", vec![("version", "1.0.0"), ("by", "alice")]),
+            ("version", vec![("package", "requests"), ("by", "alice")]),
+            ("by", vec![("package", "requests"), ("version", "1.0.0")]),
+        ];
 
-        let result = Approve.run(ctx, &vars).await;
-        assert!(result.is_err(), "expected error for missing 'package' arg");
-    }
+        for (missing, supplied) in cases {
+            let vars = task::Vars::from_cli_args(
+                supplied
+                    .into_iter()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect(),
+            );
 
-    /// Missing `version` arg returns an error.
-    #[tokio::test]
-    #[serial]
-    async fn test_run_missing_version_arg_returns_error() {
-        let boot: BootResult = boot_test::<App>().await.expect("boot failed");
-        let ctx = &boot.app_context;
-
-        let vars = task::Vars::from_cli_args(vec![
-            ("package".to_string(), "requests".to_string()),
-            ("by".to_string(), "alice".to_string()),
-        ]);
-
-        let result = Approve.run(ctx, &vars).await;
-        assert!(result.is_err(), "expected error for missing 'version' arg");
-    }
-
-    /// Missing `by` arg returns an error.
-    #[tokio::test]
-    #[serial]
-    async fn test_run_missing_by_arg_returns_error() {
-        let boot: BootResult = boot_test::<App>().await.expect("boot failed");
-        let ctx = &boot.app_context;
-
-        let vars = task::Vars::from_cli_args(vec![
-            ("package".to_string(), "requests".to_string()),
-            ("version".to_string(), "1.0.0".to_string()),
-        ]);
-
-        let result = Approve.run(ctx, &vars).await;
-        assert!(result.is_err(), "expected error for missing 'by' arg");
+            let result = Approve.run(ctx, &vars).await;
+            assert!(
+                result.is_err(),
+                "expected error for missing '{missing}' arg"
+            );
+        }
     }
 
     /// `task()` returns correct metadata.
@@ -493,9 +480,17 @@ mod tests {
         let boot: BootResult = boot_test::<App>().await.expect("boot failed");
         let ctx = &boot.app_context;
 
-        crate::models::package_approvals::insert(&ctx.db, "conflict-pkg", "1.0.0", "alice", None)
-            .await
-            .expect("seed insert failed");
+        crate::models::package_approvals::insert(
+            &ctx.db,
+            crate::models::package_approvals::NewApproval {
+                package: "conflict-pkg",
+                version: "1.0.0",
+                approved_by: "alice",
+                note: None,
+            },
+        )
+        .await
+        .expect("seed insert failed");
 
         let vars = task::Vars::from_cli_args(vec![
             ("package".to_string(), "conflict-pkg".to_string()),

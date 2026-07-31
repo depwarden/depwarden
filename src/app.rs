@@ -164,7 +164,6 @@ impl Hooks for App {
 // strict coverage gate rather than excluded from it.
 
 #[cfg(test)]
-#[allow(clippy::significant_drop_tightening)]
 mod tests {
     use super::*;
     use crate::config::ProxyConfig;

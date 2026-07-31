@@ -7,10 +7,6 @@
 //! | GET    | `/simple/`            | Proxy root index from upstream, no filtering |
 //! | GET    | `/simple/{package}/`  | Package version list, filtered by quarantine |
 
-// `#[debug_handler]` expands to a diverging helper fn that trips two nursery
-// lints.  Suppress them for this module only.
-#![allow(clippy::diverging_sub_expression)]
-
 use std::fmt::Write as _;
 
 use axum::{
@@ -24,7 +20,7 @@ use serde::Serialize;
 use crate::{
     config::ProxyConfig,
     filter::{filter_index, FilterEnv},
-    pypi::{fetch_simple_index, PackageFile, PypiError},
+    pypi::{fetch_simple_index, PackageFile, PypiError, UpstreamRef},
 };
 
 // ---------------------------------------------------------------------------
@@ -42,7 +38,6 @@ pub struct HttpClient(pub reqwest::Client);
 /// Proxy the `PyPI` root simple index to the caller without filtering.
 ///
 /// The response body and `Content-Type` are forwarded verbatim from upstream.
-#[debug_handler]
 pub async fn root_index(
     State(ctx): State<AppContext>,
     SharedStore(config): SharedStore<ProxyConfig>,
@@ -95,7 +90,6 @@ pub async fn root_index(
 /// 2. Fetch the index from upstream via [`fetch_simple_index`].
 /// 3. Apply the approval filter via [`filter_index`].
 /// 4. Return 404 if no files survive; otherwise serialise and respond.
-#[debug_handler]
 pub async fn package_index(
     State(ctx): State<AppContext>,
     SharedStore(config): SharedStore<ProxyConfig>,
@@ -110,8 +104,11 @@ pub async fn package_index(
         .is_some_and(|v| v.contains("application/vnd.pypi.simple.v1+json"));
 
     // 2. Fetch from upstream.
-    let index = match fetch_simple_index(&http.0, &config.upstream_url, &package, accept_json).await
-    {
+    let target = UpstreamRef {
+        base_url: &config.upstream_url,
+        package: &package,
+    };
+    let index = match fetch_simple_index(&http.0, &target, accept_json).await {
         Ok(idx) => idx,
         Err(PypiError::NotFound { .. }) => {
             return Ok((StatusCode::NOT_FOUND, "Not Found").into_response())
@@ -244,7 +241,6 @@ fn html_escape(s: &str) -> String {
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-#[allow(clippy::significant_drop_tightening)]
 mod tests {
     use super::*;
     use crate::{app::App, models::package_versions};
@@ -258,6 +254,11 @@ mod tests {
     /// Return a [`chrono::NaiveDateTime`] that is `days` days before now (UTC).
     fn days_ago(days: i64) -> chrono::NaiveDateTime {
         (Utc::now() - chrono::Duration::days(days)).naive_utc()
+    }
+
+    /// `PyPI`'s ISO-8601 upload-time format for a timestamp `days` days before now.
+    fn iso_days_ago(days: i64) -> String {
+        days_ago(days).format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string()
     }
 
     /// Build a minimal PEP 503 HTML simple-index body for `files`.
@@ -274,187 +275,8 @@ mod tests {
         body
     }
 
-    // ── test: root_index proxies verbatim ────────────────────────────────────
-
-    #[tokio::test]
-    #[serial]
-    async fn root_index_proxies_response_verbatim() {
-        let mut upstream = mockito::Server::new_async().await;
-        let mock = upstream
-            .mock("GET", "/simple/")
-            .with_status(200)
-            .with_header("content-type", "text/html; charset=utf-8")
-            .with_body(
-                "<!DOCTYPE html><html><body><a href=\"/simple/requests/\">requests</a></body></html>",
-            )
-            .create_async()
-            .await;
-
-        let boot = boot_test::<App>().await.expect("boot failed");
-        let ctx = &boot.app_context;
-
-        // Override the upstream URL in the shared store so the handler
-        // points at our mockito server.
-        ctx.shared_store.insert(ProxyConfig {
-            delay_days: 7,
-            upstream_url: upstream.url(),
-        });
-        ctx.shared_store.insert(HttpClient(reqwest::Client::new()));
-
-        let server = TestServer::new(boot.router.clone().unwrap()).unwrap();
-        let resp: TestResponse = server.get("/simple/").await;
-
-        mock.assert_async().await;
-        assert_eq!(resp.status_code(), StatusCode::OK);
-        let body = resp.text();
-        assert!(
-            body.contains("requests"),
-            "root index body should be proxied"
-        );
-    }
-
-    // ── test: all versions in quarantine → 404 ───────────────────────────────
-
-    #[tokio::test]
-    #[serial]
-    async fn package_index_all_in_quarantine_returns_404() {
-        let pkg = "requests";
-        // Version uploaded yesterday — within 7-day quarantine.
-        let files = [(
-            "requests-2.32.0.tar.gz",
-            "/packages/requests-2.32.0.tar.gz#sha256=abc",
-        )];
-
-        let mut upstream = mockito::Server::new_async().await;
-        let index_mock = upstream
-            .mock("GET", "/simple/requests/")
-            .with_status(200)
-            .with_header("content-type", "text/html; charset=utf-8")
-            .with_body(html_index(pkg, &files))
-            .create_async()
-            .await;
-
-        // The upload-time JSON endpoint — returns "uploaded 1 day ago".
-        let one_day_ago = (Utc::now() - chrono::Duration::days(1))
-            .format("%Y-%m-%dT%H:%M:%S%.6fZ")
-            .to_string();
-        let json_body = format!(
-            r#"{{"info":{{"name":"{pkg}"}},"releases":{{"2.32.0":[{{"upload_time_iso_8601":"{one_day_ago}"}}]}}}}"#
-        );
-        let json_mock = upstream
-            .mock("GET", "/pypi/requests/json")
-            .with_status(200)
-            .with_header("content-type", "application/json")
-            .with_body(json_body)
-            .create_async()
-            .await;
-
-        let boot = boot_test::<App>().await.expect("boot failed");
-        let ctx = &boot.app_context;
-
-        ctx.shared_store.insert(ProxyConfig {
-            delay_days: 7,
-            upstream_url: upstream.url(),
-        });
-        ctx.shared_store.insert(HttpClient(reqwest::Client::new()));
-
-        let server = TestServer::new(boot.router.clone().unwrap()).unwrap();
-        let resp: TestResponse = server.get("/simple/requests/").await;
-
-        index_mock.assert_async().await;
-        json_mock.assert_async().await;
-        assert_eq!(resp.status_code(), StatusCode::NOT_FOUND);
-    }
-
-    // ── test: some versions approved → 200 with only approved versions ────────
-
-    #[tokio::test]
-    #[serial]
-    async fn package_index_partial_approval_returns_filtered_html() {
-        let pkg = "requests";
-
-        // v2.31.0 uploaded 10 days ago (approved), v2.32.0 uploaded 1 day ago (blocked).
-        let boot = boot_test::<App>().await.expect("boot failed");
-        let ctx = &boot.app_context;
-        package_versions::insert(&ctx.db, pkg, "2.31.0", days_ago(10))
-            .await
-            .expect("insert failed");
-
-        let files = [
-            (
-                "requests-2.31.0.tar.gz",
-                "/packages/requests-2.31.0.tar.gz#sha256=old",
-            ),
-            (
-                "requests-2.32.0.tar.gz",
-                "/packages/requests-2.32.0.tar.gz#sha256=new",
-            ),
-        ];
-
-        let mut upstream = mockito::Server::new_async().await;
-        let index_mock = upstream
-            .mock("GET", "/simple/requests/")
-            .with_status(200)
-            .with_header("content-type", "text/html; charset=utf-8")
-            .with_body(html_index(pkg, &files))
-            .create_async()
-            .await;
-
-        // Upload-time for 2.32.0 (1 day ago) — 2.31.0 already in DB.
-        let one_day_ago = (Utc::now() - chrono::Duration::days(1))
-            .format("%Y-%m-%dT%H:%M:%S%.6fZ")
-            .to_string();
-        let ten_days_ago = days_ago(10).format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string();
-        let json_body = format!(
-            r#"{{"info":{{"name":"{pkg}"}},"releases":{{"2.31.0":[{{"upload_time_iso_8601":"{ten_days_ago}"}}],"2.32.0":[{{"upload_time_iso_8601":"{one_day_ago}"}}]}}}}"#
-        );
-        let json_mock = upstream
-            .mock("GET", "/pypi/requests/json")
-            .with_status(200)
-            .with_header("content-type", "application/json")
-            .with_body(json_body)
-            .create_async()
-            .await;
-
-        ctx.shared_store.insert(ProxyConfig {
-            delay_days: 7,
-            upstream_url: upstream.url(),
-        });
-        ctx.shared_store.insert(HttpClient(reqwest::Client::new()));
-
-        let server = TestServer::new(boot.router.clone().unwrap()).unwrap();
-        let resp: TestResponse = server.get("/simple/requests/").await;
-
-        index_mock.assert_async().await;
-        json_mock.assert_async().await;
-        assert_eq!(resp.status_code(), StatusCode::OK);
-
-        let body = resp.text();
-        assert!(
-            body.contains("requests-2.31.0.tar.gz"),
-            "approved version must appear"
-        );
-        assert!(
-            !body.contains("requests-2.32.0.tar.gz"),
-            "quarantined version must be absent"
-        );
-    }
-
-    // ── test: JSON Accept header → PEP 691 JSON response ────────────────────
-
-    #[tokio::test]
-    #[serial]
-    async fn package_index_json_accept_returns_pep691_json() {
-        let pkg = "requests";
-
-        let boot = boot_test::<App>().await.expect("boot failed");
-        let ctx = &boot.app_context;
-        // Pre-load version as old enough.
-        package_versions::insert(&ctx.db, pkg, "2.31.0", days_ago(10))
-            .await
-            .expect("insert failed");
-
-        let json_index_body = r#"{
+    /// A PEP 691 JSON simple-index body listing a single `requests-2.31.0` file.
+    const JSON_INDEX_BODY: &str = r#"{
   "meta": {"api-version": "1.0"},
   "name": "requests",
   "files": [
@@ -467,83 +289,73 @@ mod tests {
   ]
 }"#;
 
-        let mut upstream = mockito::Server::new_async().await;
-        let index_mock = upstream
-            .mock("GET", "/simple/requests/")
-            .match_header("accept", "application/vnd.pypi.simple.v1+json")
+    /// Register a mock for the upstream HTML simple index of `pkg`.
+    async fn mock_html_index(
+        upstream: &mut mockito::Server,
+        pkg: &str,
+        files: &[(&str, &str)],
+    ) -> mockito::Mock {
+        upstream
+            .mock("GET", format!("/simple/{pkg}/").as_str())
             .with_status(200)
-            .with_header("content-type", "application/vnd.pypi.simple.v1+json")
-            .with_body(json_index_body)
+            .with_header("content-type", "text/html; charset=utf-8")
+            .with_body(html_index(pkg, files))
             .create_async()
-            .await;
-
-        // Version 2.31.0 is already in the DB (10 days old) so no upload-time
-        // fetch will happen.
-
-        ctx.shared_store.insert(ProxyConfig {
-            delay_days: 7,
-            upstream_url: upstream.url(),
-        });
-        ctx.shared_store.insert(HttpClient(reqwest::Client::new()));
-
-        let server = TestServer::new(boot.router.clone().unwrap()).unwrap();
-        let resp: TestResponse = server
-            .get("/simple/requests/")
-            .add_header(
-                header::ACCEPT,
-                axum::http::HeaderValue::from_static("application/vnd.pypi.simple.v1+json"),
-            )
-            .await;
-
-        index_mock.assert_async().await;
-        assert_eq!(resp.status_code(), StatusCode::OK);
-
-        let ct = resp
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|v: &axum::http::HeaderValue| v.to_str().ok())
-            .unwrap_or("");
-        assert!(
-            ct.contains("application/vnd.pypi.simple.v1+json"),
-            "content-type must be PEP 691 JSON, got: {ct}"
-        );
-
-        let body = resp.text();
-        let parsed: serde_json::Value =
-            serde_json::from_str(&body).expect("response must be valid JSON");
-        assert_eq!(parsed["name"], "requests");
-        assert!(
-            parsed["files"].as_array().is_some_and(|a| !a.is_empty()),
-            "files array must be present and non-empty"
-        );
+            .await
     }
 
-    // ── test: upstream 404 → proxy 404 ───────────────────────────────────────
-
-    #[tokio::test]
-    #[serial]
-    async fn package_index_unknown_package_returns_404() {
-        let mut upstream = mockito::Server::new_async().await;
-        let mock = upstream
-            .mock("GET", "/simple/no-such-package/")
-            .with_status(404)
-            .with_body("Not Found")
+    /// Register a mock for the `/pypi/{pkg}/json` upload-times endpoint.
+    ///
+    /// `releases` maps each version to how many days ago it was uploaded.
+    async fn mock_upload_json(
+        upstream: &mut mockito::Server,
+        pkg: &str,
+        releases: &[(&str, i64)],
+    ) -> mockito::Mock {
+        let entries = releases
+            .iter()
+            .map(|(ver, days)| {
+                format!(
+                    r#""{ver}":[{{"upload_time_iso_8601":"{}"}}]"#,
+                    iso_days_ago(*days)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let json_body = format!(r#"{{"info":{{"name":"{pkg}"}},"releases":{{{entries}}}}}"#);
+        upstream
+            .mock("GET", format!("/pypi/{pkg}/json").as_str())
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body(json_body)
             .create_async()
-            .await;
+            .await
+    }
 
-        let boot = boot_test::<App>().await.expect("boot failed");
-        let ctx = &boot.app_context;
-        ctx.shared_store.insert(ProxyConfig {
-            delay_days: 7,
-            upstream_url: upstream.url(),
+    /// Insert the proxy config + a fresh HTTP client into the shared store and
+    /// build a [`TestServer`] over the booted router.
+    fn build_server(
+        boot: &loco_rs::boot::BootResult,
+        delay_days: u32,
+        upstream_url: String,
+    ) -> TestServer {
+        boot.app_context.shared_store.insert(ProxyConfig {
+            delay_days,
+            upstream_url,
         });
-        ctx.shared_store.insert(HttpClient(reqwest::Client::new()));
+        boot.app_context
+            .shared_store
+            .insert(HttpClient(reqwest::Client::new()));
+        TestServer::new(boot.router.clone().unwrap()).unwrap()
+    }
 
-        let server = TestServer::new(boot.router.clone().unwrap()).unwrap();
-        let resp: TestResponse = server.get("/simple/no-such-package/").await;
-
-        mock.assert_async().await;
-        assert_eq!(resp.status_code(), StatusCode::NOT_FOUND);
+    /// Content-type of a [`TestResponse`], or `""` if absent / non-ASCII.
+    fn content_type(resp: &TestResponse) -> String {
+        resp.headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string()
     }
 
     // ── test_get_simple_package_html ─────────────────────────────────────────
@@ -566,50 +378,20 @@ mod tests {
         ];
 
         let mut upstream = mockito::Server::new_async().await;
-        let index_mock = upstream
-            .mock("GET", "/simple/requests/")
-            .with_status(200)
-            .with_header("content-type", "text/html; charset=utf-8")
-            .with_body(html_index(pkg, &files))
-            .create_async()
-            .await;
-
         // delay=0 — all versions approved regardless of upload time, but the
         // filter still fetches upload times for versions absent from the DB.
-        let two_days_ago = days_ago(2).format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string();
-        let three_days_ago = days_ago(3).format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string();
-        let json_body = format!(
-            r#"{{"info":{{"name":"{pkg}"}},"releases":{{"2.31.0":[{{"upload_time_iso_8601":"{three_days_ago}"}}],"2.32.0":[{{"upload_time_iso_8601":"{two_days_ago}"}}]}}}}"#
-        );
-        let json_mock = upstream
-            .mock("GET", "/pypi/requests/json")
-            .with_status(200)
-            .with_header("content-type", "application/json")
-            .with_body(json_body)
-            .create_async()
-            .await;
+        let index_mock = mock_html_index(&mut upstream, pkg, &files).await;
+        let json_mock = mock_upload_json(&mut upstream, pkg, &[("2.31.0", 3), ("2.32.0", 2)]).await;
 
         let boot = boot_test::<App>().await.expect("boot failed");
-        let ctx = &boot.app_context;
-
-        ctx.shared_store.insert(ProxyConfig {
-            delay_days: 0,
-            upstream_url: upstream.url(),
-        });
-        ctx.shared_store.insert(HttpClient(reqwest::Client::new()));
-
-        let server = TestServer::new(boot.router.clone().unwrap()).unwrap();
+        let server = build_server(&boot, 0, upstream.url());
         let resp: TestResponse = server.get("/simple/requests/").await;
 
         index_mock.assert_async().await;
         json_mock.assert_async().await;
 
         assert_eq!(resp.status_code(), StatusCode::OK);
-        let ct = resp
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
+        let ct = content_type(&resp);
         assert!(
             ct.contains("text/html"),
             "content-type must be HTML, got: {ct}"
@@ -643,24 +425,11 @@ mod tests {
         let pkg = "requests";
 
         let boot = boot_test::<App>().await.expect("boot failed");
-        let ctx = &boot.app_context;
-        // Pre-load version as old enough to pass any delay gate.
-        package_versions::insert(&ctx.db, pkg, "2.31.0", days_ago(10))
+        // Pre-load version as old enough to pass any delay gate, so no
+        // upload-time fetch happens.
+        package_versions::insert(&boot.app_context.db, pkg, "2.31.0", days_ago(10))
             .await
             .expect("insert failed");
-
-        let json_index_body = r#"{
-  "meta": {"api-version": "1.0"},
-  "name": "requests",
-  "files": [
-    {
-      "filename": "requests-2.31.0.tar.gz",
-      "url": "https://files.pypi.org/packages/requests-2.31.0.tar.gz",
-      "hashes": {"sha256": "abc"},
-      "requires_python": ">=3.8"
-    }
-  ]
-}"#;
 
         let mut upstream = mockito::Server::new_async().await;
         let index_mock = upstream
@@ -668,17 +437,11 @@ mod tests {
             .match_header("accept", "application/vnd.pypi.simple.v1+json")
             .with_status(200)
             .with_header("content-type", "application/vnd.pypi.simple.v1+json")
-            .with_body(json_index_body)
+            .with_body(JSON_INDEX_BODY)
             .create_async()
             .await;
 
-        ctx.shared_store.insert(ProxyConfig {
-            delay_days: 7,
-            upstream_url: upstream.url(),
-        });
-        ctx.shared_store.insert(HttpClient(reqwest::Client::new()));
-
-        let server = TestServer::new(boot.router.clone().unwrap()).unwrap();
+        let server = build_server(&boot, 7, upstream.url());
         let resp: TestResponse = server
             .get("/simple/requests/")
             .add_header(
@@ -690,11 +453,7 @@ mod tests {
         index_mock.assert_async().await;
         assert_eq!(resp.status_code(), StatusCode::OK);
 
-        let ct = resp
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
+        let ct = content_type(&resp);
         assert!(
             ct.contains("application/vnd.pypi.simple.v1+json"),
             "content-type must be PEP 691 JSON, got: {ct}"
@@ -732,9 +491,8 @@ mod tests {
         let pkg = "requests";
 
         let boot = boot_test::<App>().await.expect("boot failed");
-        let ctx = &boot.app_context;
         // Pre-populate the old version so it is already known to the DB.
-        package_versions::insert(&ctx.db, pkg, "2.31.0", days_ago(10))
+        package_versions::insert(&boot.app_context.db, pkg, "2.31.0", days_ago(10))
             .await
             .expect("insert failed");
 
@@ -750,35 +508,11 @@ mod tests {
         ];
 
         let mut upstream = mockito::Server::new_async().await;
-        let index_mock = upstream
-            .mock("GET", "/simple/requests/")
-            .with_status(200)
-            .with_header("content-type", "text/html; charset=utf-8")
-            .with_body(html_index(pkg, &files))
-            .create_async()
-            .await;
+        let index_mock = mock_html_index(&mut upstream, pkg, &files).await;
+        let json_mock =
+            mock_upload_json(&mut upstream, pkg, &[("2.31.0", 10), ("2.32.0", 1)]).await;
 
-        // Upload time for the new version (1 day ago — within quarantine).
-        let one_day_ago = days_ago(1).format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string();
-        let ten_days_ago = days_ago(10).format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string();
-        let json_body = format!(
-            r#"{{"info":{{"name":"{pkg}"}},"releases":{{"2.31.0":[{{"upload_time_iso_8601":"{ten_days_ago}"}}],"2.32.0":[{{"upload_time_iso_8601":"{one_day_ago}"}}]}}}}"#
-        );
-        let json_mock = upstream
-            .mock("GET", "/pypi/requests/json")
-            .with_status(200)
-            .with_header("content-type", "application/json")
-            .with_body(json_body)
-            .create_async()
-            .await;
-
-        ctx.shared_store.insert(ProxyConfig {
-            delay_days: 7,
-            upstream_url: upstream.url(),
-        });
-        ctx.shared_store.insert(HttpClient(reqwest::Client::new()));
-
-        let server = TestServer::new(boot.router.clone().unwrap()).unwrap();
+        let server = build_server(&boot, 7, upstream.url());
         let resp: TestResponse = server.get("/simple/requests/").await;
 
         index_mock.assert_async().await;
@@ -809,35 +543,11 @@ mod tests {
         )];
 
         let mut upstream = mockito::Server::new_async().await;
-        let index_mock = upstream
-            .mock("GET", "/simple/requests/")
-            .with_status(200)
-            .with_header("content-type", "text/html; charset=utf-8")
-            .with_body(html_index(pkg, &files))
-            .create_async()
-            .await;
-
-        let one_day_ago = days_ago(1).format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string();
-        let json_body = format!(
-            r#"{{"info":{{"name":"{pkg}"}},"releases":{{"2.99.0":[{{"upload_time_iso_8601":"{one_day_ago}"}}]}}}}"#
-        );
-        let json_mock = upstream
-            .mock("GET", "/pypi/requests/json")
-            .with_status(200)
-            .with_header("content-type", "application/json")
-            .with_body(json_body)
-            .create_async()
-            .await;
+        let index_mock = mock_html_index(&mut upstream, pkg, &files).await;
+        let json_mock = mock_upload_json(&mut upstream, pkg, &[("2.99.0", 1)]).await;
 
         let boot = boot_test::<App>().await.expect("boot failed");
-        let ctx = &boot.app_context;
-        ctx.shared_store.insert(ProxyConfig {
-            delay_days: 7,
-            upstream_url: upstream.url(),
-        });
-        ctx.shared_store.insert(HttpClient(reqwest::Client::new()));
-
-        let server = TestServer::new(boot.router.clone().unwrap()).unwrap();
+        let server = build_server(&boot, 7, upstream.url());
         let resp: TestResponse = server.get("/simple/requests/").await;
 
         index_mock.assert_async().await;
@@ -845,33 +555,37 @@ mod tests {
         assert_eq!(resp.status_code(), StatusCode::NOT_FOUND);
     }
 
-    // ── test_get_simple_package_upstream_404 ────────────────────────────────
+    // ── test_get_simple_package_maps_upstream_error ─────────────────────────
 
-    /// When upstream returns 404 for a package, the proxy also returns 404.
+    /// How an upstream error status for the simple index maps onto the proxy
+    /// response:
+    /// - `404` → `PypiError::NotFound`, proxied verbatim as `404`.
+    /// - `503` → `PypiError::UnexpectedStatus`, an unhandled `Err(e)` → `500`.
     #[tokio::test]
     #[serial]
-    async fn test_get_simple_package_upstream_404() {
-        let mut upstream = mockito::Server::new_async().await;
-        let mock = upstream
-            .mock("GET", "/simple/ghost-pkg/")
-            .with_status(404)
-            .with_body("Not Found")
-            .create_async()
-            .await;
+    async fn test_get_simple_package_maps_upstream_error() {
+        // (package, upstream status, expected proxy status)
+        let cases = [
+            ("ghost-pkg", 404, StatusCode::NOT_FOUND),
+            ("broken-pkg", 503, StatusCode::INTERNAL_SERVER_ERROR),
+        ];
 
-        let boot = boot_test::<App>().await.expect("boot failed");
-        let ctx = &boot.app_context;
-        ctx.shared_store.insert(ProxyConfig {
-            delay_days: 7,
-            upstream_url: upstream.url(),
-        });
-        ctx.shared_store.insert(HttpClient(reqwest::Client::new()));
+        for (pkg, upstream_status, expected) in cases {
+            let mut upstream = mockito::Server::new_async().await;
+            let mock = upstream
+                .mock("GET", format!("/simple/{pkg}/").as_str())
+                .with_status(upstream_status)
+                .with_body("upstream error body")
+                .create_async()
+                .await;
 
-        let server = TestServer::new(boot.router.clone().unwrap()).unwrap();
-        let resp: TestResponse = server.get("/simple/ghost-pkg/").await;
+            let boot = boot_test::<App>().await.expect("boot failed");
+            let server = build_server(&boot, 7, upstream.url());
+            let resp: TestResponse = server.get(&format!("/simple/{pkg}/")).await;
 
-        mock.assert_async().await;
-        assert_eq!(resp.status_code(), StatusCode::NOT_FOUND);
+            mock.assert_async().await;
+            assert_eq!(resp.status_code(), expected, "package {pkg}");
+        }
     }
 
     // ── test_get_simple_root ─────────────────────────────────────────────────
@@ -895,14 +609,7 @@ mod tests {
             .await;
 
         let boot = boot_test::<App>().await.expect("boot failed");
-        let ctx = &boot.app_context;
-        ctx.shared_store.insert(ProxyConfig {
-            delay_days: 7,
-            upstream_url: upstream.url(),
-        });
-        ctx.shared_store.insert(HttpClient(reqwest::Client::new()));
-
-        let server = TestServer::new(boot.router.clone().unwrap()).unwrap();
+        let server = build_server(&boot, 7, upstream.url());
         let resp: TestResponse = server.get("/simple/").await;
 
         mock.assert_async().await;
@@ -1007,16 +714,9 @@ mod tests {
     #[serial]
     async fn root_index_upstream_unreachable_returns_error() {
         let boot = boot_test::<App>().await.expect("boot failed");
-        let ctx = &boot.app_context;
-
-        // Point at an invalid address so `send()` fails immediately.
-        ctx.shared_store.insert(ProxyConfig {
-            delay_days: 7,
-            upstream_url: "http://127.0.0.1:1".to_string(), // port 1 is always refused
-        });
-        ctx.shared_store.insert(HttpClient(reqwest::Client::new()));
-
-        let server = TestServer::new(boot.router.clone().unwrap()).unwrap();
+        // Point at an invalid address (port 1 is always refused) so `send()`
+        // fails immediately.
+        let server = build_server(&boot, 7, "http://127.0.0.1:1".to_string());
         let resp = server.get("/simple/").await;
 
         // Loco converts unhandled errors to 500.
@@ -1041,23 +741,12 @@ mod tests {
             .await;
 
         let boot = boot_test::<App>().await.expect("boot failed");
-        let ctx = &boot.app_context;
-        ctx.shared_store.insert(ProxyConfig {
-            delay_days: 7,
-            upstream_url: upstream.url(),
-        });
-        ctx.shared_store.insert(HttpClient(reqwest::Client::new()));
-
-        let server = TestServer::new(boot.router.clone().unwrap()).unwrap();
+        let server = build_server(&boot, 7, upstream.url());
         let resp = server.get("/simple/").await;
 
         mock.assert_async().await;
         assert_eq!(resp.status_code(), StatusCode::OK);
-        let ct = resp
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
+        let ct = content_type(&resp);
         assert!(
             ct.contains("text/html"),
             "must fall back to text/html content-type, got: {ct}"
@@ -1106,37 +795,6 @@ mod tests {
         let server = TestServer::new(boot.router.clone().unwrap()).unwrap();
         let resp = server.get("/simple/").await;
 
-        assert_eq!(resp.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
-    }
-
-    // ── test_package_index_upstream_5xx_returns_error ────────────────────────
-
-    /// When upstream returns a non-404 error status (e.g. 503) for the simple
-    /// index, `fetch_simple_index` returns `PypiError::UnexpectedStatus`, which
-    /// is neither `NotFound` nor `Ok` — it hits the `Err(e)` arm at line 130.
-    #[tokio::test]
-    #[serial]
-    async fn package_index_upstream_5xx_returns_error() {
-        let mut upstream = mockito::Server::new_async().await;
-        let mock = upstream
-            .mock("GET", "/simple/broken-pkg/")
-            .with_status(503)
-            .with_body("Service Unavailable")
-            .create_async()
-            .await;
-
-        let boot = boot_test::<App>().await.expect("boot failed");
-        let ctx = &boot.app_context;
-        ctx.shared_store.insert(ProxyConfig {
-            delay_days: 7,
-            upstream_url: upstream.url(),
-        });
-        ctx.shared_store.insert(HttpClient(reqwest::Client::new()));
-
-        let server = TestServer::new(boot.router.clone().unwrap()).unwrap();
-        let resp = server.get("/simple/broken-pkg/").await;
-
-        mock.assert_async().await;
         assert_eq!(resp.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 

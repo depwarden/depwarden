@@ -46,8 +46,6 @@ pub async fn find_by_package_version(
 /// the database.
 // Concrete `HashMap<_, _>` return type is the simplest shape for callers
 // (`filter.rs`, `list_pending.rs`) that just need lookups; genericizing over
-// the hasher would add noise for no benefit here.
-#[allow(clippy::implicit_hasher)]
 pub async fn find_upload_times(
     db: &sea_orm::DatabaseConnection,
     package: &str,
@@ -77,15 +75,18 @@ mod tests {
     use loco_rs::testing::prelude::*;
     use serial_test::serial;
 
+    /// A fixed, non-epoch upload timestamp shared by the insert tests.
+    fn sample_time() -> chrono::NaiveDateTime {
+        chrono::NaiveDateTime::parse_from_str("2024-01-15 10:00:00", "%Y-%m-%d %H:%M:%S").unwrap()
+    }
+
     #[tokio::test]
     #[serial]
     async fn test_insert_and_query() {
         let boot: BootResult = boot_test::<App>().await.expect("boot failed");
         let db = &boot.app_context.db;
 
-        let uploaded_at =
-            chrono::NaiveDateTime::parse_from_str("2024-01-15 10:00:00", "%Y-%m-%d %H:%M:%S")
-                .unwrap();
+        let uploaded_at = sample_time();
 
         let model = insert(db, "requests", "2.28.2", uploaded_at)
             .await
@@ -106,26 +107,50 @@ mod tests {
         assert_eq!(found.version, "2.28.2");
     }
 
+    /// The unique constraint is on `(package, version)` together: re-inserting the
+    /// same version conflicts, while a different version of the same package does
+    /// not.
     #[tokio::test]
     #[serial]
     async fn test_unique_constraint_on_package_version() {
+        struct Case {
+            package: &'static str,
+            first: &'static str,
+            second: &'static str,
+            second_ok: bool,
+            msg: &'static str,
+        }
+
+        let cases = [
+            Case {
+                package: "numpy",
+                first: "1.24.0",
+                second: "1.24.0",
+                second_ok: false,
+                msg: "duplicate (package, version) must violate the unique constraint",
+            },
+            Case {
+                package: "scipy",
+                first: "1.10.0",
+                second: "1.11.0",
+                second_ok: true,
+                msg: "different versions of the same package must not conflict",
+            },
+        ];
+
         let boot: BootResult = boot_test::<App>().await.expect("boot failed");
         let db = &boot.app_context.db;
+        let uploaded_at = sample_time();
 
-        let uploaded_at =
-            chrono::NaiveDateTime::parse_from_str("2024-01-15 10:00:00", "%Y-%m-%d %H:%M:%S")
-                .unwrap();
+        for case in cases {
+            insert(db, case.package, case.first, uploaded_at)
+                .await
+                .expect("first insert failed");
 
-        insert(db, "numpy", "1.24.0", uploaded_at)
-            .await
-            .expect("first insert failed");
+            let result = insert(db, case.package, case.second, uploaded_at).await;
 
-        let result = insert(db, "numpy", "1.24.0", uploaded_at).await;
-
-        assert!(
-            result.is_err(),
-            "expected unique constraint violation, got Ok"
-        );
+            assert_eq!(result.is_ok(), case.second_ok, "{}", case.msg);
+        }
     }
 
     #[tokio::test]
@@ -141,30 +166,6 @@ mod tests {
         assert!(found.is_none());
     }
 
-    /// The unique constraint is on (package, version) together — different versions
-    /// of the same package must be allowed.
-    #[tokio::test]
-    #[serial]
-    async fn test_same_package_different_version_is_allowed() {
-        let boot: BootResult = boot_test::<App>().await.expect("boot failed");
-        let db = &boot.app_context.db;
-
-        let uploaded_at =
-            chrono::NaiveDateTime::parse_from_str("2024-01-15 10:00:00", "%Y-%m-%d %H:%M:%S")
-                .unwrap();
-
-        insert(db, "scipy", "1.10.0", uploaded_at)
-            .await
-            .expect("first insert failed");
-
-        let result = insert(db, "scipy", "1.11.0", uploaded_at).await;
-
-        assert!(
-            result.is_ok(),
-            "different versions of the same package should not conflict"
-        );
-    }
-
     /// `created_at` is set automatically and is not the epoch.
     #[tokio::test]
     #[serial]
@@ -172,9 +173,7 @@ mod tests {
         let boot: BootResult = boot_test::<App>().await.expect("boot failed");
         let db = &boot.app_context.db;
 
-        let uploaded_at =
-            chrono::NaiveDateTime::parse_from_str("2024-01-15 10:00:00", "%Y-%m-%d %H:%M:%S")
-                .unwrap();
+        let uploaded_at = sample_time();
 
         let model = insert(db, "pillow", "10.0.0", uploaded_at)
             .await
