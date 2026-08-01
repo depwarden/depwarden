@@ -123,6 +123,15 @@ hooks = [
     verbose = true
   },
   {
+    id = "no-banned-files",
+    name = "no banned files",
+    entry = "just no-banned-files",
+    language = "system",
+    pass_filenames = false,
+    always_run = true,
+    verbose = true
+  },
+  {
     id = "cargo-test",
     name = "cargo test",
     entry = "just test",

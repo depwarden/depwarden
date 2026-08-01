@@ -23,6 +23,8 @@ v3 AI analysis).
 
 The `justfile` wraps everything; `.cargo/config.toml` aliases `cargo loco` → `cargo run --`.
 
+- `just setup` — install pinned dev tools not covered by `rust-toolchain.toml` (currently `taplo`, used
+  by the `no-clippy-lint-carveout` hook); idempotent, and auto-run by that hook if `taplo` is missing
 - `just dev` — run the dev server (`LOCO_ENV=development cargo loco start`), listens on `:5150`
 - `just test` — `cargo test` (all unit + integration tests)
 - `just test-filter FILTER` — run tests matching a name, e.g. `just test-filter filter_index`
@@ -90,12 +92,16 @@ version serves immediately unless a test overrides it.
   time*. Approval to commit does not authorize a push; approval to push an earlier batch does not carry
   over to the next. Doing the work is not authorization to record or share it: stage and show the diff,
   then wait for the explicit "commit" / "push" command.
-- **Lints live in `Cargo.toml` `[workspace.lints]`**: clippy `all` + `pedantic` are denied (a few
-  specific lints carved out to `allow` there), `unsafe_code` is forbidden, `clippy.toml` tunes
-  thresholds. `nursery` is intentionally **not** enabled. New code passes the strict set clean with
-  **zero `#[allow(...)]` attributes in source** — fix the code, don't suppress. Need axum's
-  handler-error diagnostics? Add `#[debug_handler]` to the one handler *temporarily* while debugging,
-  then remove it — don't commit it.
+- **All lint config lives in `Cargo.toml` `[workspace.lints]`** — never a `clippy.toml` or any other
+  custom config file outside `Cargo.toml` (a `no-banned-files` prek hook blocks `clippy.toml`). clippy
+  `all` + `pedantic` + `cargo` are denied, `unsafe_code` is forbidden; `nursery` is intentionally **not**
+  enabled. New code passes the strict set clean with **zero `#[allow(...)]` attributes in source and no
+  `= "allow"` lint carve-outs** — both enforced by prek hooks (`just no-clippy-allow` /
+  `no-clippy-lint-carveout`); fix the code, don't suppress. The **sole** sanctioned carve-out is
+  `clippy::multiple_crate_versions = "allow"` (whitelisted in `no-clippy-lint-carveout`): its dups are
+  transitive version clashes forced by loco-rs, unresolvable from our manifest and unsuppressable
+  without the banned `clippy.toml`. Need axum's handler-error diagnostics? Add
+  `#[debug_handler]` to the one handler *temporarily* while debugging, then remove it — don't commit it.
 - **DB-touching tests must be `#[serial]`** (from `serial_test`) — they share one SQLite file with
   `dangerously_truncate`, so parallel runs corrupt each other. Bootstrap with `boot_test::<App>()`; for
   HTTP handler tests use `axum_test::TestServer` over `boot.router`.
@@ -109,3 +115,14 @@ Health 10.0** — 9+ is not "good enough"; refactor regressions rather than decl
 
 **Exclude from CodeScene analysis:** `src/models/_entities/` (SeaORM-generated) and
 `migration/src/` (boilerplate migrations).
+
+<!-- CODEGRAPH_START -->
+## CodeGraph
+
+In repositories indexed by CodeGraph (a `.codegraph/` directory exists at the repo root), reach for it BEFORE grep/find or reading files when you need to understand or locate code:
+
+- **MCP tool** (when available): `codegraph_explore` answers most code questions in one call — the relevant symbols' verbatim source plus the call paths between them, including dynamic-dispatch hops grep can't follow. Name a file or symbol in the query to read its current line-numbered source. If it's listed but deferred, load it by name via tool search.
+- **Shell** (always works): `codegraph explore "<symbol names or question>"` prints the same output.
+
+If there is no `.codegraph/` directory, skip CodeGraph entirely — indexing is the user's decision.
+<!-- CODEGRAPH_END -->

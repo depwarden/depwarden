@@ -4,6 +4,11 @@ set dotenv-load
 default:
     @just --list
 
+# Install pinned dev tools not covered by rust-toolchain.toml. Idempotent —
+# `cargo install` skips a matching version. taplo powers no-clippy-lint-carveout.
+setup:
+    cargo install taplo-cli --locked --version 0.10.0
+
 # ── Development ────────────────────────────────────────────────────────────────
 
 # Start the dev server
@@ -53,20 +58,58 @@ no-clippy-allow:
       exit 1
     fi
 
-# Forbid setting individual clippy lints to "allow" in [workspace.lints.clippy]
+# Forbid setting individual clippy lints to "allow" in [workspace.lints.clippy].
+# Sole sanctioned exception: multiple_crate_versions (transitive dups forced by
+# loco-rs — see the note beside it in Cargo.toml). Any other "allow" fails.
+# Uses taplo to parse the manifest into JSON so every TOML spelling of the same
+# key (sub-tables, dotted keys, whitespace, comments) normalizes to one tree —
+# a text scan can't cover them all. Needs `taplo`, auto-installed via `just setup`.
 no-clippy-lint-carveout:
     #!/usr/bin/env bash
     set -uo pipefail
-    section=$(awk '/^\[workspace\.lints\.clippy\]/{f=1;next} /^\[/{f=0} f' Cargo.toml)
-    hits=$(printf '%s\n' "$section" | grep -nE '=[[:space:]]*"allow"|level[[:space:]]*=[[:space:]]*"allow"' || true)
-    if [ -n "$hits" ]; then
-      echo "$hits" >&2
-      echo "error: individual clippy lints must not be set to \"allow\" in [workspace.lints.clippy] — fix the code instead of silencing the lint." >&2
+    export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+    command -v taplo >/dev/null || just setup
+    command -v taplo >/dev/null || { echo "error: taplo unavailable and 'just setup' did not install it onto PATH — cannot verify lint carve-outs (failing closed)." >&2; exit 1; }
+    errfile=$(mktemp); trap 'rm -f "$errfile"' EXIT
+    if json=$(taplo get -f Cargo.toml -o json 'workspace.lints.clippy' 2>"$errfile"); then
+      :
+    elif grep -q 'no values matched the pattern' "$errfile"; then
+      json='{}'   # no [workspace.lints.clippy] table at all — legitimately empty
+    else
+      cat "$errfile" >&2
+      echo "error: taplo could not parse Cargo.toml — cannot verify lint carve-outs (failing closed)." >&2
+      exit 1
+    fi
+    bad=$(printf '%s' "$json" | python3 -c '
+    import json, sys
+    lints = json.load(sys.stdin)
+    if not isinstance(lints, dict):
+        sys.exit("error: workspace.lints.clippy is not a table")
+    for name, spec in lints.items():
+        level = spec.get("level") if isinstance(spec, dict) else spec
+        if level == "allow" and name != "multiple_crate_versions":
+            print(name)
+    ') || { echo "error: failed to evaluate workspace.lints.clippy — cannot verify carve-outs (failing closed)." >&2; exit 1; }
+    if [ -n "$bad" ]; then
+      printf '%s\n' "$bad" >&2
+      echo "error: the above clippy lint(s) are set to \"allow\" in [workspace.lints.clippy] — fix the code instead of silencing the lint (only multiple_crate_versions is exempt)." >&2
+      exit 1
+    fi
+
+# Fail if any clippy.toml exists, tracked or not (clippy reads it either way;
+# clippy config belongs in Cargo.toml [workspace.lints])
+no-banned-files:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    banned=$(find . -name 'clippy.toml' -not -path '*/target/*' -not -path '*/.git/*')
+    if [ -n "$banned" ]; then
+      echo "$banned" >&2
+      echo "error: banned clippy.toml present — put clippy config in Cargo.toml [workspace.lints], not clippy.toml." >&2
       exit 1
     fi
 
 # Run everything: fmt, lint, test
-check: fmt-check no-clippy-allow no-clippy-lint-carveout lint test
+check: fmt-check no-clippy-allow no-clippy-lint-carveout no-banned-files lint test
 
 # ── Build ──────────────────────────────────────────────────────────────────────
 

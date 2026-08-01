@@ -11,13 +11,19 @@ default-run = "depwarden-cli"
 [workspace.dependencies]
 loco-rs = { version = "0.16" }
 
-# Deny the `all` and `pedantic` Clippy groups for maximum strictness across
-# every workspace crate and all their targets (lib, binaries, tests, examples).
-# Each member opts in via `[lints] workspace = true`. priority = -1 keeps the
-# group denials overridable without tripping clippy::lint_groups_priority.
+# Deny the `all`, `pedantic`, and `cargo` Clippy groups for maximum strictness
+# across every workspace crate and all their targets (lib, binaries, tests,
+# examples). Each member opts in via `[lints] workspace = true`. priority = -1
+# keeps the group denials overridable without tripping clippy::lint_groups_priority.
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
 pedantic = { level = "deny", priority = -1 }
+cargo = { level = "deny", priority = -1 }
+
+# The sole sanctioned `= "allow"` carve-out (whitelisted in the
+# no-clippy-lint-carveout hook): every duplicate is a transitive version clash
+# forced by loco-rs and its ecosystem, unresolvable from our own manifest.
+multiple_crate_versions = "allow"
 
 # Forbid `unsafe` across every workspace crate and all their targets
 # (lib, binaries, tests, examples). `forbid` cannot be overridden by an
@@ -40,35 +46,31 @@ loco-rs = { workspace = true }
 migration = { path = "migration" }
 percent-encoding = { version = "2" }
 regex = { version = "1.11" }
-reqwest = {
-  version = "0.12",
-  default-features = false,
-  features = ["json", "rustls-tls"]
-}
 scraper = { version = "0.21" }
-sea-orm = {
-  version = "1.1",
-  features = [
-    "macros",
-    "runtime-tokio-rustls",
-    "sqlx-postgres",
-    "sqlx-sqlite",
-  ]
-}
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1" }
 thiserror = { version = "1" }
-tokio = {
-  version = "1.45",
-  default-features = false,
-  features = [
-    "rt-multi-thread",
-  ]
-}
 tracing = { version = "0.1" }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 uuid = { version = "1.6", features = ["v4"] }
 validator = { version = "0.20" }
+
+# Section-table form (not multi-line inline tables) so the manifest stays valid
+# TOML 1.0 — taplo (used by no-clippy-lint-carveout) rejects TOML-1.1 multi-line
+# inline tables, and tombi-format keeps these as sections rather than expanding.
+[dependencies.reqwest]
+version = "0.12"
+default-features = false
+features = ["json", "rustls-tls"]
+
+[dependencies.sea-orm]
+version = "1.1"
+features = ["macros", "runtime-tokio-rustls", "sqlx-postgres", "sqlx-sqlite"]
+
+[dependencies.tokio]
+version = "1.45"
+default-features = false
+features = ["rt-multi-thread"]
 
 [dev-dependencies]
 axum-test = { version = "17" }
