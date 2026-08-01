@@ -1,0 +1,56 @@
+src/tasks/revoke.rs
+  s_5ee688953fce1f::t_94c4d9b08a4a6f 140-167,169-172,207-226,228-231
+src/pypi/mod.rs
+  s_5ee688953fce1f::t_735c92c712ffdd 156-159,163-164,236,311-317,324-329,344-349,396-408
+  s_5ee688953fce1f::t_2505eddabbf93f 160
+src/filter.rs
+  s_5ee688953fce1f::t_ebb02ffee540c4 617-621,627-628,630,636-637,639,648-666
+  s_5ee688953fce1f::t_c5220ec5a2fcea 259-260,267
+  s_5ee688953fce1f::t_42b10bc143196d 368-378,380-389
+  s_5ee688953fce1f::t_39fd4dcae49059 704-705,710,713
+  s_5ee688953fce1f::t_a2ae3d4f9ef8bf 379
+  s_5ee688953fce1f::t_ebbc62c2cf1251 752-754,757,759-761,763,766-769,773,776-777,785-786,789-792
+  s_5ee688953fce1f::t_cf1188806b34b0 307-313,793
+src/models/package_versions.rs
+  s_5ee688953fce1f::t_3e7330f2414df5 259,264
+  s_5ee688953fce1f::t_fb006334478587 225,229
+  s_5ee688953fce1f::t_b40276056fae79 239
+  s_5ee688953fce1f::t_3843454c0e4ae7 220-221
+src/controllers/simple.rs
+  s_5ee688953fce1f::t_455eb7c983f254 659-660
+src/tasks/approve.rs
+  s_5ee688953fce1f::t_473d83df2babff 361-362,365-368
+  s_5ee688953fce1f::t_ecc14c29b1c56c 226-231,235-236,240-247
+  s_5ee688953fce1f::t_4336f3386b1db3 248
+src/tasks/list_pending.rs
+  s_5ee688953fce1f::t_c4bc09e8804729 432-439
+  s_5ee688953fce1f::t_89be9934ad8272 182-194,198,204,215-222,233
+  s_5ee688953fce1f::t_3e7436f3e118ee 88
+  s_5ee688953fce1f::t_fc688a09dc22f4 65,67-68,74,89-90,96,295-317,319-322
+  s_5ee688953fce1f::t_a2ae3d4f9ef8bf 195-197
+tests/tasks_test.rs
+  s_5ee688953fce1f::t_aafa5793609e31 176-177,232-233,244,246,259-261
+AGENTS.md
+  s_5ee688953fce1f::t_bf6d0a94936ee8 9
+  s_5ee688953fce1f::t_fa882ec8e9d84e 10-12
+src/app.rs
+  s_5ee688953fce1f::t_d2fa2c6d070cc5 118
+src/models/package_approvals.rs
+  s_5ee688953fce1f::t_d20e1d535270ac 323
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "72d884b38e027a527d4ac7dabe8d1a9ca4c2ef59",
+  "prompts": {},
+  "sessions": {
+    "s_5ee688953fce1f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a6c5aeea-07ad-4b07-a987-db4d650c56b0",
+        "model": "claude-opus-4-8"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    }
+  }
+}
