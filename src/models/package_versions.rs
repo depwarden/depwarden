@@ -57,8 +57,6 @@ pub async fn find_by_package_version(
 /// # Errors
 ///
 /// Returns the `SeaORM` `DbErr` if the SELECT query fails.
-// Concrete `HashMap<_, _>` return type is the simplest shape for callers
-// (`filter.rs`, `list_pending.rs`) that just need lookups; genericizing over
 pub async fn find_upload_times(
     db: &sea_orm::DatabaseConnection,
     package: &str,
@@ -192,15 +190,12 @@ mod tests {
             .await
             .expect("insert failed");
 
-        // created_at must be a recent timestamp, not the epoch (default zero).
         let epoch = chrono::DateTime::from_timestamp(0, 0).unwrap().naive_utc();
         assert!(
             model.created_at > epoch,
             "created_at should be set to the current time, not the epoch"
         );
     }
-
-    // -- find_upload_times ---------------------------------------------------
 
     /// `find_upload_times` returns only the subset of requested versions that
     /// exist, resolved in a single query, and leaves out both the version that
@@ -222,16 +217,16 @@ mod tests {
         insert(db, "django", "5.0.0", t2)
             .await
             .expect("insert failed");
-        // Different package — must never show up in the result even though the
-        // version string is requested below.
-        insert(db, "flask", "4.2.0", t1)
+        let version_shared_with_other_package = "4.2.0";
+        insert(db, "flask", version_shared_with_other_package, t1)
             .await
             .expect("insert failed");
 
+        let version_never_inserted_for_django = "999.0.0";
         let versions = vec![
             "4.2.0".to_string(),
             "5.0.0".to_string(),
-            "999.0.0".to_string(), // never inserted for django
+            version_never_inserted_for_django.to_string(),
         ];
 
         let found = find_upload_times(db, "django", &versions)
@@ -241,7 +236,7 @@ mod tests {
         assert_eq!(found.len(), 2, "only the two existing django versions");
         assert_eq!(found.get("4.2.0"), Some(&t1));
         assert_eq!(found.get("5.0.0"), Some(&t2));
-        assert!(!found.contains_key("999.0.0"));
+        assert!(!found.contains_key(version_never_inserted_for_django));
     }
 
     /// An empty `versions` slice returns an empty map without querying the DB.
@@ -261,13 +256,12 @@ mod tests {
     /// `find_upload_times` propagates a DB error (bare `SQLite` with no schema).
     #[tokio::test]
     async fn test_find_upload_times_propagates_db_error() {
-        // No migrations run → "no such table: package_versions" → DbErr.
-        let db = sea_orm::Database::connect("sqlite::memory:")
+        let db_without_schema = sea_orm::Database::connect("sqlite::memory:")
             .await
             .expect("in-memory SQLite failed");
 
         let versions = vec!["1.0.0".to_string()];
-        let result = find_upload_times(&db, "pkg", &versions).await;
+        let result = find_upload_times(&db_without_schema, "pkg", &versions).await;
 
         assert!(
             result.is_err(),

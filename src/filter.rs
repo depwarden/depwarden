@@ -27,10 +27,6 @@ use crate::{
     pypi::{self, SimpleIndex},
 };
 
-// ---------------------------------------------------------------------------
-// Error type
-// ---------------------------------------------------------------------------
-
 /// Errors that can occur during index filtering.
 #[derive(Debug, Error)]
 pub enum FilterError {
@@ -51,10 +47,6 @@ pub struct FilterEnv<'a> {
     pub config: &'a ProxyConfig,
     pub package: &'a str,
 }
-
-// ---------------------------------------------------------------------------
-// Public API
-// ---------------------------------------------------------------------------
 
 /// Filter a [`SimpleIndex`], removing files for versions not yet approved.
 ///
@@ -100,10 +92,6 @@ pub async fn filter_index(
 
     Ok(SimpleIndex { files })
 }
-
-// ---------------------------------------------------------------------------
-// resolve_approved — shared approval-decision pipeline
-// ---------------------------------------------------------------------------
 
 /// Resolve the approval decision for every version in `versions`, for
 /// `package`, in one pass.  This is the single implementation of the approval
@@ -201,10 +189,6 @@ async fn fetch_and_persist_missing(
     }
 }
 
-// ---------------------------------------------------------------------------
-// approved_versions
-// ---------------------------------------------------------------------------
-
 /// Return the subset of `versions` that are approved for `package`.
 ///
 /// A version is approved when *either* of the following holds:
@@ -240,10 +224,6 @@ pub async fn approved_versions(
         .collect())
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -254,8 +234,6 @@ mod tests {
     };
     use loco_rs::testing::prelude::boot_test;
     use serial_test::serial;
-
-    // ── table-driven case row types ───────────────────────────────────────────
 
     /// `(package, delay_days, versions, approvals, files, expected_count)`.
     type FilterDbCase = (
@@ -278,31 +256,16 @@ mod tests {
     );
 
     /// `(package, http_status, releases, files, expected_count, persist)`.
-    type FilterFetchCase = (
-        &'static str,
-        usize,
-        &'static [(&'static str, i64)],
-        &'static [&'static str],
-        usize,
-        Option<&'static str>,
-    );
-
-    /// `(package, http_status, releases, query, expected, persist)`.
-    type ApprovedFetchCase = (
+    /// `(package, http_status, releases, query, expected_approved, persist, entry)`.
+    type FetchCase = (
         &'static str,
         usize,
         &'static [(&'static str, i64)],
         &'static [&'static str],
         &'static [&'static str],
         Option<&'static str>,
+        EntryPoint,
     );
-
-    // ── shared fixture ────────────────────────────────────────────────────────
-    //
-    // Every test threads its DB + HTTP client + package through `Fixture`, and
-    // all the helpers below either build one, read from one, or act on one, so
-    // the whole test module forms a single cohesive unit rather than a scatter
-    // of functions poking at unrelated data.
 
     /// The bundle of state each test case operates on.
     struct Fixture {
@@ -339,6 +302,13 @@ mod tests {
             },
             package,
         }
+    }
+
+    /// Which public entry point a shared test drives.
+    #[derive(Clone, Copy)]
+    enum EntryPoint {
+        FilterIndex,
+        ApprovedVersions,
     }
 
     impl Fixture {
@@ -395,6 +365,28 @@ mod tests {
                 .expect("filter failed")
         }
 
+        /// The approved subset of `versions`, obtained through whichever public
+        /// entry point `entry` selects, normalised to a version list so
+        /// `filter_index` and `approved_versions` can be asserted identically.
+        async fn approved_via(&self, entry: EntryPoint, versions: &[&str]) -> Vec<String> {
+            match entry {
+                EntryPoint::ApprovedVersions => self.approved(versions).await,
+                EntryPoint::FilterIndex => {
+                    let filenames: Vec<String> = versions
+                        .iter()
+                        .map(|version| format!("{}-{version}.tar.gz", self.package))
+                        .collect();
+                    let filename_refs: Vec<&str> = filenames.iter().map(String::as_str).collect();
+                    self.filter(&filename_refs)
+                        .await
+                        .files
+                        .iter()
+                        .filter_map(|file| SimpleIndex::version_from_filename(&file.filename))
+                        .collect()
+                }
+            }
+        }
+
         /// Assert whether `version` is cached in `package_versions`.
         async fn assert_cached(&self, version: &str, expected: bool) {
             let stored = package_versions::find_by_package_version(&self.db, self.package, version)
@@ -417,8 +409,6 @@ mod tests {
                 .uploaded_at
         }
     }
-
-    // ── pure builders ─────────────────────────────────────────────────────────
 
     /// Build a minimal [`SimpleIndex`] from a list of filenames.
     fn make_index(filenames: &[&str]) -> SimpleIndex {
@@ -510,8 +500,6 @@ mod tests {
         db
     }
 
-    // ── case tables ───────────────────────────────────────────────────────────
-
     /// DB-only decision paths for `filter_index`: time-gate approve/block,
     /// exact-version manual approval (and its non-blanket nature), all-files-of-
     /// a-blocked-version stripped, `delay_days = 0`, the empty-index early
@@ -519,7 +507,6 @@ mod tests {
     /// collisions in the single shared test DB.
     fn filter_index_db_cases_data() -> &'static [FilterDbCase] {
         &[
-            // approved by time: 10 days old clears a 7-day delay.
             (
                 "fic-requests",
                 7,
@@ -528,7 +515,6 @@ mod tests {
                 &["requests-2.28.2.tar.gz"],
                 1,
             ),
-            // blocked by time: 3 days old is still inside the 7-day delay.
             (
                 "fic-req-blocked",
                 7,
@@ -537,7 +523,6 @@ mod tests {
                 &["requests-2.31.0.tar.gz"],
                 0,
             ),
-            // exact manual approval overrides the delay.
             (
                 "fic-numpy",
                 7,
@@ -546,7 +531,6 @@ mod tests {
                 &["numpy-1.26.0.tar.gz"],
                 1,
             ),
-            // approval is not blanket: only the named version passes.
             (
                 "fic-certifi",
                 7,
@@ -555,7 +539,6 @@ mod tests {
                 &["certifi-2024.2.2.tar.gz", "certifi-2024.6.2.tar.gz"],
                 1,
             ),
-            // all distribution files of a blocked version are stripped together.
             (
                 "fic-scipy",
                 7,
@@ -568,7 +551,6 @@ mod tests {
                 ],
                 0,
             ),
-            // delay_days = 0 approves a version uploaded moments ago.
             (
                 "fic-zero",
                 0,
@@ -577,11 +559,7 @@ mod tests {
                 &["fic-zero-1.0.0.tar.gz"],
                 1,
             ),
-            // an empty index comes back empty without touching DB/upstream
-            // (exercises `filter_index`'s early return).
             ("fic-empty", 0, &[], &[], &[], 0),
-            // files whose filename doesn't match any known format (here `.rpm`,
-            // so `version_from_filename` returns `None`) always pass through.
             ("fic-weird", 7, &[], &[], &["something-weird-1.0.rpm"], 1),
         ]
     }
@@ -592,7 +570,6 @@ mod tests {
     /// `delay_days = 0`.
     fn approved_versions_db_cases_data() -> &'static [ApprovedDbCase] {
         &[
-            // approved by time.
             (
                 "av-old-pkg",
                 7,
@@ -601,9 +578,7 @@ mod tests {
                 &["1.0.0"],
                 &["1.0.0"],
             ),
-            // within delay → not approved.
             ("av-new-pkg", 7, &[("2.0.0", 2)], &[], &["2.0.0"], &[]),
-            // exact manual approval overrides a 30-day delay.
             (
                 "av-manual-pkg",
                 30,
@@ -612,7 +587,6 @@ mod tests {
                 &["3.0.0"],
                 &["3.0.0"],
             ),
-            // approval is version-specific, not blanket.
             (
                 "av-specific-pkg",
                 30,
@@ -621,7 +595,6 @@ mod tests {
                 &["1.0.0", "1.1.0"],
                 &["1.0.0"],
             ),
-            // mixed bag: only the approved subset comes back, in order.
             (
                 "av-mix-pkg",
                 7,
@@ -630,7 +603,6 @@ mod tests {
                 &["1.0.0", "1.1.0", "1.2.0"],
                 &["1.0.0", "1.2.0"],
             ),
-            // delay_days = 0 approves a moments-old version.
             (
                 "av-zero-pkg",
                 0,
@@ -642,39 +614,30 @@ mod tests {
         ]
     }
 
-    /// Lazy-fetch paths for `filter_index`: a successful fetch that persists an
-    /// approved version, and a failed fetch (upstream error swallowed) that
-    /// blocks the unknown version.
-    fn filter_index_fetch_cases_data() -> &'static [FilterFetchCase] {
+    /// Lazy-fetch paths across both entry points: a successful fetch that
+    /// approves and persists a version; failed fetches (upstream 503/404 error
+    /// swallowed) that block the unknown version; and a successful fetch whose
+    /// release history omits the requested version (so it stays unknown).
+    fn fetch_cases_data() -> &'static [FetchCase] {
         &[
-            // 200 + a 10-day-old version → approved and persisted.
             (
                 "pillow",
                 200,
                 &[("10.3.0", 10)],
-                &["Pillow-10.3.0.tar.gz"],
-                1,
+                &["10.3.0"],
+                &["10.3.0"],
                 Some("10.3.0"),
+                EntryPoint::FilterIndex,
             ),
-            // 503 → fetch error swallowed, unknown version blocked.
             (
                 "ghost-fi-pkg",
                 503,
                 &[],
-                &["ghost-fi-pkg-3.0.0.tar.gz"],
-                0,
+                &["3.0.0"],
+                &[],
                 None,
+                EntryPoint::FilterIndex,
             ),
-        ]
-    }
-
-    /// Lazy-fetch paths for `approved_versions`: a successful fetch that
-    /// approves and persists an unknown version; a failed fetch that leaves the
-    /// unknown version not approved; and a successful fetch whose release
-    /// history omits the requested version (so it stays unknown).
-    fn approved_versions_fetch_cases_data() -> &'static [ApprovedFetchCase] {
-        &[
-            // 200 + a 10-day-old version → approved and persisted.
             (
                 "lazyavpkg",
                 200,
@@ -682,15 +645,28 @@ mod tests {
                 &["5.0.0"],
                 &["5.0.0"],
                 Some("5.0.0"),
+                EntryPoint::ApprovedVersions,
             ),
-            // 404 → fetch error swallowed, unknown version not approved.
-            ("ghostavpkg", 404, &[], &["9.9.9"], &[], None),
-            // 200 but the requested version is absent → stays unknown.
-            ("orphanpkg", 200, &[("99.0.0", 3650)], &["1.0.0"], &[], None),
+            (
+                "ghostavpkg",
+                404,
+                &[],
+                &["9.9.9"],
+                &[],
+                None,
+                EntryPoint::ApprovedVersions,
+            ),
+            (
+                "orphanpkg",
+                200,
+                &[("99.0.0", 3650)],
+                &["1.0.0"],
+                &[],
+                None,
+                EntryPoint::ApprovedVersions,
+            ),
         ]
     }
-
-    // ── table-driven tests ────────────────────────────────────────────────────
 
     #[tokio::test]
     #[serial]
@@ -725,48 +701,21 @@ mod tests {
 
     #[tokio::test]
     #[serial]
-    async fn filter_index_fetch_cases() {
-        for &(package, status, releases, files, expected, persist) in
-            filter_index_fetch_cases_data()
-        {
+    async fn fetch_cases() {
+        for &(package, status, releases, query, expected, persist, entry) in fetch_cases_data() {
             let mut server = mockito::Server::new_async().await;
             let mock =
                 mock_pypi_json(&mut server, package, status, &pypi_json_body(releases)).await;
             let fx = booted(7, &server.url(), package).await;
-            let result = fx.filter(files).await;
-            mock.assert_async().await;
-            assert_eq!(
-                result.files.len(),
-                expected,
-                "[{package}] unexpected surviving file count"
-            );
-            if let Some(version) = persist {
-                fx.assert_cached(version, true).await;
-            }
-        }
-    }
-
-    #[tokio::test]
-    #[serial]
-    async fn approved_versions_fetch_cases() {
-        for &(package, status, releases, query, expected, persist) in
-            approved_versions_fetch_cases_data()
-        {
-            let mut server = mockito::Server::new_async().await;
-            let mock =
-                mock_pypi_json(&mut server, package, status, &pypi_json_body(releases)).await;
-            let fx = booted(7, &server.url(), package).await;
-            let result = fx.approved(query).await;
+            let approved = fx.approved_via(entry, query).await;
             mock.assert_async().await;
             let want: Vec<String> = expected.iter().map(|&v| v.to_owned()).collect();
-            assert_eq!(result, want, "[{package}] unexpected approved set");
+            assert_eq!(approved, want, "[{package}] unexpected approved set");
             if let Some(version) = persist {
                 fx.assert_cached(version, true).await;
             }
         }
     }
-
-    // ── targeted tests ────────────────────────────────────────────────────────
 
     /// When `fetch_upload_times` fails, versions already covered by a manual
     /// approval (or cached in the DB) must still be served; only truly-unknown
@@ -779,8 +728,6 @@ mod tests {
             mock_pypi_json(&mut server, "fi-fetch-fail-pkg", 503, "Service Unavailable").await;
 
         let fx = booted(7, &server.url(), "fi-fetch-fail-pkg").await;
-        // "1.0.0" is cached (old enough to pass the time gate); "2.0.0" is
-        // brand-new and NOT in the DB, but has an exact-version approval.
         fx.seed(&[("1.0.0", 10)], &["2.0.0"]).await;
 
         let result = fx
@@ -791,7 +738,6 @@ mod tests {
             .await;
         mock.assert_async().await;
 
-        // Both files present: 1.0.0 via time-gate, 2.0.0 via exact-version approval.
         assert_eq!(
             result.files.len(),
             2,
@@ -803,84 +749,48 @@ mod tests {
     /// single upstream fetch inserts rows *only* for the missing versions, while
     /// the in-memory approval decision uses the *full* fetched result. The
     /// cached "1.0.0" row (20 days old) must stay untouched even though upstream
-    /// reports it fresh; only "2.0.0" is persisted.
+    /// reports it fresh; only "2.0.0" is persisted. Asserted identically for both
+    /// public entry points via the shared `resolve_approved` pipeline.
+    async fn lazy_fetch_only_inserts_missing_versions(package: &'static str, entry: EntryPoint) {
+        let mut server = mockito::Server::new_async().await;
+        let body = pypi_json_body(&[("1.0.0", 1), ("2.0.0", 10)]);
+        let mock = mock_pypi_json(&mut server, package, 200, &body).await;
+
+        let fx = booted(7, &server.url(), package).await;
+        let cached_upload_time = days_past(20);
+        fx.cache("1.0.0", cached_upload_time).await;
+
+        let approved = fx.approved_via(entry, &["1.0.0", "2.0.0"]).await;
+        mock.assert_async().await;
+        assert_eq!(
+            approved,
+            vec!["2.0.0"],
+            "[{package}] only the truly-old version (2.0.0) should be approved; \
+             the stale cache entry is superseded by the fresh fetched timestamp"
+        );
+
+        let stored = fx.cached_uploaded_at("1.0.0").await;
+        let drift = (stored - cached_upload_time).num_seconds().abs();
+        assert!(
+            drift < 5,
+            "[{package}] cached version's DB row must not be re-inserted/overwritten \
+             (drift: {drift}s, stored: {stored:?}, original: {cached_upload_time:?})"
+        );
+
+        fx.assert_cached("2.0.0", true).await;
+    }
+
     #[tokio::test]
     #[serial]
     async fn filter_index_lazy_fetch_only_inserts_missing_versions() {
-        let mut server = mockito::Server::new_async().await;
-        let body = pypi_json_body(&[("1.0.0", 1), ("2.0.0", 10)]);
-        let mock = mock_pypi_json(&mut server, "d2-pkg", 200, &body).await;
-
-        let fx = booted(7, &server.url(), "d2-pkg").await;
-        let original_cached = days_past(20);
-        fx.cache("1.0.0", original_cached).await;
-
-        let result = fx
-            .filter(&["d2-pkg-1.0.0.tar.gz", "d2-pkg-2.0.0.tar.gz"])
-            .await;
-        mock.assert_async().await;
-
-        assert_eq!(
-            result.files.len(),
-            1,
-            "only the truly-old version (2.0.0) should be approved"
-        );
-        assert!(result.files[0].filename.contains("2.0.0"));
-
-        // The already-cached "1.0.0" row must remain untouched (tolerance-based
-        // to avoid depending on sub-second SQLite round-trip precision).
-        let stored = fx.cached_uploaded_at("1.0.0").await;
-        let drift = (stored - original_cached).num_seconds().abs();
-        assert!(
-            drift < 5,
-            "cached version's DB row must not be re-inserted/overwritten \
-             (drift: {drift}s, stored: {stored:?}, original: {original_cached:?})"
-        );
-
-        // The truly-missing "2.0.0" must now be persisted.
-        fx.assert_cached("2.0.0", true).await;
+        lazy_fetch_only_inserts_missing_versions("d2-pkg", EntryPoint::FilterIndex).await;
     }
 
-    /// Mirrors [`filter_index_lazy_fetch_only_inserts_missing_versions`] for the
-    /// `approved_versions` entry point, confirming the shared `resolve_approved`
-    /// helper behaves identically for both callers.
     #[tokio::test]
     #[serial]
     async fn approved_versions_lazy_fetch_only_inserts_missing_versions() {
-        let mut server = mockito::Server::new_async().await;
-        let body = pypi_json_body(&[("1.0.0", 1), ("2.0.0", 10)]);
-        let mock = mock_pypi_json(&mut server, "av-d2-pkg", 200, &body).await;
-
-        let fx = booted(7, &server.url(), "av-d2-pkg").await;
-        let original_cached = days_past(20);
-        fx.cache("1.0.0", original_cached).await;
-
-        let result = fx.approved(&["1.0.0", "2.0.0"]).await;
-        mock.assert_async().await;
-
-        assert_eq!(
-            result,
-            vec!["2.0.0"],
-            "only the truly-old version should be approved; the stale cache \
-             entry is superseded by the fresh fetched timestamp"
-        );
-
-        let stored = fx.cached_uploaded_at("1.0.0").await;
-        let drift = (stored - original_cached).num_seconds().abs();
-        assert!(
-            drift < 5,
-            "cached version's DB row must not be re-inserted/overwritten \
-             (drift: {drift}s, stored: {stored:?}, original: {original_cached:?})"
-        );
-
-        fx.assert_cached("2.0.0", true).await;
+        lazy_fetch_only_inserts_missing_versions("av-d2-pkg", EntryPoint::ApprovedVersions).await;
     }
-
-    // ── DB-error propagation ──────────────────────────────────────────────────
-    //
-    // These wrap bare/partial in-memory SQLite DBs so SeaORM returns genuine
-    // `DbErr`s ("no such table"), exercising the `?` error branches without the
-    // sea-orm `mock` feature (which is incompatible with loco-rs).
 
     /// Both public entry points propagate a DB error from the batch
     /// `find_upload_times` call inside `resolve_approved`.
@@ -911,8 +821,6 @@ mod tests {
     #[tokio::test]
     async fn find_approved_db_error_propagates() {
         let mut server = mockito::Server::new_async().await;
-        // Both entry points below trigger a fetch, so the mock is hit more than
-        // once; we only need it to answer, not to assert an exact hit count.
         let _mock = mock_pypi_json(&mut server, "mypkg", 503, "Service Unavailable").await;
         let fx = wrap(db_with_versions_only().await, &server.url(), "mypkg");
 

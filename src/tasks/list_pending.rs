@@ -22,10 +22,6 @@ use crate::{
 
 pub struct ListPending;
 
-// ---------------------------------------------------------------------------
-// Business logic
-// ---------------------------------------------------------------------------
-
 /// A single row in the pending-versions table.
 pub struct PendingRow {
     pub package: String,
@@ -66,20 +62,16 @@ pub async fn pending_versions(
     }
 
     let now = chrono::Utc::now().naive_utc();
-    let cutoff = now - chrono::Duration::days(i64::from(delay_days));
+    let quarantine_cutoff = now - chrono::Duration::days(i64::from(delay_days));
 
-    // Fetch versions whose upload time is more recent than the cutoff.
-    let versions = package_versions::Entity::find()
-        .filter(package_versions::Column::UploadedAt.gt(cutoff))
+    let in_window_versions = package_versions::Entity::find()
+        .filter(package_versions::Column::UploadedAt.gt(quarantine_cutoff))
         .order_by_asc(package_versions::Column::UploadedAt)
         .all(db)
         .await?;
 
-    // Batch-check manual approvals: group the pending rows by package, then
-    // issue one `find_approved` query per distinct package instead of one
-    // query per pending row (N+1).
     let mut versions_by_package: HashMap<String, Vec<String>> = HashMap::new();
-    for pv in &versions {
+    for pv in &in_window_versions {
         versions_by_package
             .entry(pv.package.clone())
             .or_default()
@@ -93,20 +85,16 @@ pub async fn pending_versions(
         approved_by_package.insert(package.clone(), approved);
     }
 
-    let mut rows = Vec::with_capacity(versions.len());
-    for pv in versions {
+    let seconds_per_day = 86_400.0;
+    let mut rows = Vec::with_capacity(in_window_versions.len());
+    for pv in in_window_versions {
         let deadline = pv.uploaded_at + chrono::Duration::days(i64::from(delay_days));
-        // `to_std()` is `Ok` because `deadline > now` for every version still in
-        // the quarantine window (see the `uploaded_at > cutoff` filter above);
-        // `as_secs_f64` then yields fractional days with no lossy `as` cast.
         let days_remaining = (deadline - now)
             .to_std()
             .expect("deadline is in the future for in-window versions")
             .as_secs_f64()
-            / 86_400.0;
+            / seconds_per_day;
 
-        // Look up whether a manual approval exists for this exact version,
-        // matched in memory against the batch-loaded approvals.
         let approved = approved_by_package
             .get(&pv.package)
             .is_some_and(|set| set.contains(&pv.version));
@@ -123,10 +111,6 @@ pub async fn pending_versions(
     Ok(rows)
 }
 
-// ---------------------------------------------------------------------------
-// Task implementation
-// ---------------------------------------------------------------------------
-
 #[async_trait]
 impl task::Task for ListPending {
     fn task(&self) -> TaskInfo {
@@ -140,7 +124,6 @@ impl task::Task for ListPending {
         let settings = Settings::from_json(app_context.config.settings.as_ref())
             .map_err(|e| Error::Message(format!("invalid proxy settings: {e}")))?;
 
-        // Allow the caller to override the quarantine window via `delay-days=N`.
         let delay_days = if let Ok(s) = vars.cli_arg("delay-days") {
             s.parse::<u32>().map_err(|_| {
                 Error::Message(format!(
@@ -160,7 +143,6 @@ impl task::Task for ListPending {
             return Ok(());
         }
 
-        // Header
         println!(
             "{:<30} {:<20} {:<22} {:<16} APPROVED",
             "PACKAGE", "VERSION", "UPLOADED_AT", "DAYS_REMAINING"
@@ -182,10 +164,6 @@ impl task::Task for ListPending {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -201,21 +179,29 @@ mod tests {
         (chrono::Utc::now() - chrono::Duration::hours(n)).naive_utc()
     }
 
-    // -- unit-style helpers --------------------------------------------------
+    /// Boot a fresh app, seed each `(package, version, uploaded_at)` row, and
+    /// return the pending versions for `delay_days`.
+    async fn pending_after_seeding(
+        seeds: &[(&str, &str, NaiveDateTime)],
+        delay_days: u32,
+    ) -> Vec<PendingRow> {
+        let boot: BootResult = boot_test::<App>().await.expect("boot failed");
+        let db = &boot.app_context.db;
+        for &(package, version, uploaded_at) in seeds {
+            crate::models::package_versions::insert(db, package, version, uploaded_at)
+                .await
+                .expect("seed failed");
+        }
+        pending_versions(db, delay_days)
+            .await
+            .expect("query failed")
+    }
 
     /// With `delay_days` = 0 the result is always empty.
     #[tokio::test]
     #[serial]
     async fn test_pending_versions_zero_delay_returns_empty() {
-        let boot: BootResult = boot_test::<App>().await.expect("boot failed");
-        let db = &boot.app_context.db;
-
-        // Seed a very recent version — should be ignored when delay = 0.
-        crate::models::package_versions::insert(db, "requests", "2.32.0", hours_ago(1))
-            .await
-            .expect("seed failed");
-
-        let rows = pending_versions(db, 0).await.expect("query failed");
+        let rows = pending_after_seeding(&[("requests", "2.32.0", hours_ago(1))], 0).await;
         assert!(
             rows.is_empty(),
             "delay_days=0 must always return empty list"
@@ -226,21 +212,14 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn test_pending_versions_old_upload_not_included() {
-        let boot: BootResult = boot_test::<App>().await.expect("boot failed");
-        let db = &boot.app_context.db;
-
-        // Uploaded 10 days ago with a 7-day window — already out of quarantine.
-        crate::models::package_versions::insert(db, "certifi", "2024.2.2", days_ago(10))
-            .await
-            .expect("seed old version failed");
-
-        // Also seed a very recent version so that `rows` is non-empty and the
-        // closure body inside `all(...)` actually executes.
-        crate::models::package_versions::insert(db, "certifi-new", "99.0.0", hours_ago(1))
-            .await
-            .expect("seed new version failed");
-
-        let rows = pending_versions(db, 7).await.expect("query failed");
+        let rows = pending_after_seeding(
+            &[
+                ("certifi", "2024.2.2", days_ago(10)),
+                ("certifi-new", "99.0.0", hours_ago(1)),
+            ],
+            7,
+        )
+        .await;
         assert!(
             rows.iter().all(|r| r.package != "certifi"),
             "old version must not appear in pending list"
@@ -251,14 +230,7 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn test_pending_versions_recent_upload_included() {
-        let boot: BootResult = boot_test::<App>().await.expect("boot failed");
-        let db = &boot.app_context.db;
-
-        crate::models::package_versions::insert(db, "flask", "3.1.0", hours_ago(2))
-            .await
-            .expect("seed failed");
-
-        let rows = pending_versions(db, 7).await.expect("query failed");
+        let rows = pending_after_seeding(&[("flask", "3.1.0", hours_ago(2))], 7).await;
         assert!(
             rows.iter()
                 .any(|r| r.package == "flask" && r.version == "3.1.0"),
@@ -320,34 +292,34 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn test_pending_versions_approved_flag() {
+        let exact_approval_is_approved = ApprovalCase {
+            versions: &[("numpy", "2.0.0")],
+            approvals: &[("numpy", "2.0.0")],
+            expect: &[("numpy", "2.0.0", true)],
+        };
+        let different_version_approval_does_not_apply = ApprovalCase {
+            versions: &[("scipy", "1.13.0")],
+            approvals: &[("scipy", "1.12.0")],
+            expect: &[("scipy", "1.13.0", false)],
+        };
+        let no_approval_is_not_approved = ApprovalCase {
+            versions: &[("pillow", "10.3.0")],
+            approvals: &[],
+            expect: &[("pillow", "10.3.0", false)],
+        };
+        let batched_approval_does_not_leak_across_packages = ApprovalCase {
+            versions: &[("batch-pkg-a", "1.0.0"), ("batch-pkg-b", "1.0.0")],
+            approvals: &[("batch-pkg-a", "1.0.0")],
+            expect: &[
+                ("batch-pkg-a", "1.0.0", true),
+                ("batch-pkg-b", "1.0.0", false),
+            ],
+        };
         let cases = [
-            // Exact approval → approved.
-            ApprovalCase {
-                versions: &[("numpy", "2.0.0")],
-                approvals: &[("numpy", "2.0.0")],
-                expect: &[("numpy", "2.0.0", true)],
-            },
-            // Approval for a different version of the same package → not approved.
-            ApprovalCase {
-                versions: &[("scipy", "1.13.0")],
-                approvals: &[("scipy", "1.12.0")],
-                expect: &[("scipy", "1.13.0", false)],
-            },
-            // No approval → not approved.
-            ApprovalCase {
-                versions: &[("pillow", "10.3.0")],
-                approvals: &[],
-                expect: &[("pillow", "10.3.0", false)],
-            },
-            // Batched across two packages sharing a version: approval must not leak.
-            ApprovalCase {
-                versions: &[("batch-pkg-a", "1.0.0"), ("batch-pkg-b", "1.0.0")],
-                approvals: &[("batch-pkg-a", "1.0.0")],
-                expect: &[
-                    ("batch-pkg-a", "1.0.0", true),
-                    ("batch-pkg-b", "1.0.0", false),
-                ],
-            },
+            exact_approval_is_approved,
+            different_version_approval_does_not_apply,
+            no_approval_is_not_approved,
+            batched_approval_does_not_leak_across_packages,
         ];
 
         let boot: BootResult = boot_test::<App>().await.expect("boot failed");
@@ -372,7 +344,6 @@ mod tests {
         let boot: BootResult = boot_test::<App>().await.expect("boot failed");
         let db = &boot.app_context.db;
 
-        // Uploaded 2 hours ago: 7-day window → ~6.9 days remaining.
         crate::models::package_versions::insert(db, "boto3", "1.34.0", hours_ago(2))
             .await
             .expect("seed failed");
@@ -395,8 +366,6 @@ mod tests {
         );
     }
 
-    // -- integration test: run() --------------------------------------------
-
     /// `run()` completes without error when no versions are pending.
     #[tokio::test]
     #[serial]
@@ -404,7 +373,6 @@ mod tests {
         let boot: BootResult = boot_test::<App>().await.expect("boot failed");
         let ctx = &boot.app_context;
 
-        // test.yaml has delay_days=0 so this always returns the empty-list branch.
         let vars = task::Vars::from_cli_args(vec![]);
         let result = ListPending.run(ctx, &vars).await;
         assert!(result.is_ok());
@@ -425,12 +393,10 @@ mod tests {
         let boot: BootResult = boot_test::<App>().await.expect("boot failed");
         let ctx = &boot.app_context;
 
-        // Seed a very recent version — will be pending with a 7-day window.
         crate::models::package_versions::insert(&ctx.db, "override-pkg", "1.0.0", hours_ago(1))
             .await
             .expect("seed failed");
 
-        // Explicitly pass delay-days=7 (overrides the test config delay_days=0).
         let vars = task::Vars::from_cli_args(vec![("delay-days".to_string(), "7".to_string())]);
         let result = ListPending.run(ctx, &vars).await;
         assert!(
@@ -463,21 +429,14 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn test_pending_versions_old_upload_closure_exercised() {
-        let boot: BootResult = boot_test::<App>().await.expect("boot failed");
-        let db = &boot.app_context.db;
-
-        // Seed TWO packages: one old (outside window), one recent (inside window).
-        // The old one will NOT be in the result, but the recent one will — so
-        // the closure body runs at least once with a non-matching package name.
-        crate::models::package_versions::insert(db, "closure-old", "0.0.1", days_ago(10))
-            .await
-            .expect("seed old version failed");
-        crate::models::package_versions::insert(db, "closure-new", "0.0.1", hours_ago(1))
-            .await
-            .expect("seed new version failed");
-
-        let rows = pending_versions(db, 7).await.expect("query failed");
-        // closure-new IS in the results; closure-old is NOT.
+        let rows = pending_after_seeding(
+            &[
+                ("closure-old", "0.0.1", days_ago(10)),
+                ("closure-new", "0.0.1", hours_ago(1)),
+            ],
+            7,
+        )
+        .await;
         assert!(
             rows.iter().all(|r| r.package != "closure-old"),
             "old version must not appear"
@@ -492,11 +451,9 @@ mod tests {
     /// from the initial `package_versions` query.
     #[tokio::test]
     async fn test_pending_versions_propagates_db_error() {
-        // No migrations run → "no such table: package_versions" → DbErr.
         let db = sea_orm::Database::connect("sqlite::memory:")
             .await
             .expect("in-memory SQLite failed");
-        // delay_days > 0 so we do not short-circuit before hitting the DB.
         let result = pending_versions(&db, 7).await;
         assert!(
             result.is_err(),
@@ -517,7 +474,6 @@ mod tests {
             .await
             .expect("in-memory SQLite failed");
 
-        // Create only the package_versions table (no package_approvals).
         db.execute_unprepared(
             "CREATE TABLE package_versions (
                 id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -530,7 +486,6 @@ mod tests {
         .await
         .expect("create table failed");
 
-        // Insert a very recent row so the cutoff filter keeps it.
         db.execute_unprepared(
             "INSERT INTO package_versions (package, version, uploaded_at, created_at)
              VALUES ('test-pkg', '1.0.0', datetime('now'), datetime('now'))",
@@ -538,8 +493,6 @@ mod tests {
         .await
         .expect("insert failed");
 
-        // delay_days=7: the versions query succeeds (returns our row), then the
-        // approvals count fails because package_approvals does not exist.
         let result = pending_versions(&db, 7).await;
         assert!(
             result.is_err(),
@@ -554,13 +507,10 @@ mod tests {
     async fn test_run_propagates_db_error_from_pending_versions() {
         let boot: BootResult = boot_test::<App>().await.expect("boot failed");
         let mut ctx = boot.app_context.clone();
-        // Replace with bare in-memory SQLite (no schema) so the DB query fails.
         ctx.db = sea_orm::Database::connect("sqlite::memory:")
             .await
             .expect("in-memory SQLite failed");
 
-        // Override delay-days to 7 so pending_versions actually queries the DB
-        // (test config has delay_days=0 which would short-circuit and return empty).
         let vars = task::Vars::from_cli_args(vec![("delay-days".to_string(), "7".to_string())]);
 
         let result = ListPending.run(&ctx, &vars).await;
@@ -577,8 +527,6 @@ mod tests {
     async fn test_run_returns_error_for_invalid_settings() {
         let boot: BootResult = boot_test::<App>().await.expect("boot failed");
         let mut ctx = boot.app_context.clone();
-        // Override settings with an object where proxy.delay_days is a string
-        // (not a u32) so serde_json::from_value fails.
         ctx.config.settings = Some(serde_json::json!({
             "proxy": {
                 "delay_days": "not-a-number",

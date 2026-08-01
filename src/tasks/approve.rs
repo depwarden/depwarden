@@ -16,10 +16,6 @@ use crate::models::_entities::package_approvals;
 
 pub struct Approve;
 
-// ---------------------------------------------------------------------------
-// Business logic (pure / easily testable)
-// ---------------------------------------------------------------------------
-
 /// Returns `true` when at least one approval row already exists for the exact
 /// given `(package, version)` pair.
 ///
@@ -85,10 +81,6 @@ pub async fn approve_version(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Task implementation
-// ---------------------------------------------------------------------------
-
 #[async_trait]
 impl task::Task for Approve {
     fn task(&self) -> TaskInfo {
@@ -133,10 +125,6 @@ impl task::Task for Approve {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,8 +147,6 @@ mod tests {
             note,
         }
     }
-
-    // -- unit-style helpers --------------------------------------------------
 
     /// `already_approved` returns false for an empty table.
     #[tokio::test]
@@ -188,7 +174,6 @@ mod tests {
             .await
             .expect("insert failed");
 
-        // (query_version, expected) — same version matches, other does not.
         for (version, expected) in [("2.0.0", true), ("3.0.0", false)] {
             let result = already_approved(db, "flask", version)
                 .await
@@ -238,22 +223,29 @@ mod tests {
         assert_eq!(count, 1, "duplicate approve must not add a row");
     }
 
+    async fn assert_propagates_db_error<T, F, Fut>(operation: &str, call: F)
+    where
+        F: FnOnce(sea_orm::DatabaseConnection) -> Fut,
+        Fut: std::future::Future<Output = Result<T, sea_orm::DbErr>>,
+    {
+        let schemaless_db = sea_orm::Database::connect("sqlite::memory:")
+            .await
+            .expect("in-memory SQLite failed");
+        assert!(
+            call(schemaless_db).await.is_err(),
+            "DB error must propagate from {operation}"
+        );
+    }
+
     /// `approve_version` propagates a non-unique-constraint DB error rather
     /// than misclassifying it as an idempotent no-op (bare schema-less `SQLite`).
     #[tokio::test]
     async fn test_approve_version_propagates_db_error() {
-        let db = sea_orm::Database::connect("sqlite::memory:")
-            .await
-            .expect("in-memory SQLite failed");
-
-        let result = approve_version(&db, approval("pkg", "1.0.0", "tester", None)).await;
-        assert!(
-            result.is_err(),
-            "DB error must propagate from approve_version"
-        );
+        assert_propagates_db_error("approve_version", |db| async move {
+            approve_version(&db, approval("pkg", "1.0.0", "tester", None)).await
+        })
+        .await;
     }
-
-    // -- integration test: run() --------------------------------------------
 
     /// Running the task inserts a row and prints confirmation.
     #[tokio::test]
@@ -336,7 +328,6 @@ mod tests {
         let boot: BootResult = boot_test::<App>().await.expect("boot failed");
         let ctx = &boot.app_context;
 
-        // (missing arg name, the args that ARE supplied)
         let cases = [
             ("package", vec![("version", "1.0.0"), ("by", "alice")]),
             ("version", vec![("package", "requests"), ("by", "alice")]),
@@ -367,19 +358,14 @@ mod tests {
         assert!(!info.detail.is_empty());
     }
 
-    /// `already_approved` propagates a DB error (bare `SQLite` with no schema).
-    /// Exercises the `?` error arm on line 34.
+    /// `already_approved` propagates a DB error (bare `SQLite` with no schema),
+    /// exercising the `?` error arm in the count query.
     #[tokio::test]
     async fn test_already_approved_propagates_db_error() {
-        // No migrations run → "no such table: package_approvals" → DbErr.
-        let db = sea_orm::Database::connect("sqlite::memory:")
-            .await
-            .expect("in-memory SQLite failed");
-        let result = already_approved(&db, "pkg", "1.0.0").await;
-        assert!(
-            result.is_err(),
-            "DB error must propagate from already_approved"
-        );
+        assert_propagates_db_error("already_approved", |db| async move {
+            already_approved(&db, "pkg", "1.0.0").await
+        })
+        .await;
     }
 
     /// `run()` propagates a DB error from the atomic `insert()` attempt when
@@ -397,13 +383,10 @@ mod tests {
         let boot: BootResult = boot_test::<App>().await.expect("boot failed");
         let mut ctx = boot.app_context.clone();
 
-        // Build a fresh in-memory SQLite that has the right table for SELECT
-        // but a trigger that aborts every INSERT.
         let db = sea_orm::Database::connect("sqlite::memory:")
             .await
             .expect("in-memory SQLite failed");
 
-        // Create the table so `already_approved` (which does a SELECT count) works.
         db.execute(Statement::from_string(
             sea_orm::DatabaseBackend::Sqlite,
             "CREATE TABLE package_approvals (
@@ -419,7 +402,6 @@ mod tests {
         .await
         .expect("CREATE TABLE failed");
 
-        // Add a trigger that aborts any INSERT so the insert in run() fails.
         db.execute(Statement::from_string(
             sea_orm::DatabaseBackend::Sqlite,
             "CREATE TRIGGER block_insert BEFORE INSERT ON package_approvals
@@ -461,7 +443,6 @@ mod tests {
     async fn test_run_propagates_db_error_from_insert_on_missing_table() {
         let boot: BootResult = boot_test::<App>().await.expect("boot failed");
         let mut ctx = boot.app_context.clone();
-        // Replace with bare in-memory SQLite (no schema).
         ctx.db = sea_orm::Database::connect("sqlite::memory:")
             .await
             .expect("in-memory SQLite failed");

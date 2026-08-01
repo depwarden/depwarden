@@ -62,10 +62,6 @@ impl Settings {
 mod tests {
     use super::*;
 
-    // ---------------------------------------------------------------------------
-    // ProxyConfig deserialization
-    // ---------------------------------------------------------------------------
-
     #[test]
     fn proxy_config_deserializes_full_yaml() {
         let yaml = r#"
@@ -93,18 +89,14 @@ upstream_url: "https://example.com"
         assert_eq!(cfg.upstream_url, "https://pypi.org");
     }
 
-    // Directly exercises the integer branch (line 172) and the bare-key /
-    // empty-value branch (line 174) inside `naive_yaml_to_json`.
     #[test]
     fn naive_yaml_to_json_integer_branch() {
-        // "delay_days: 3" — val="3" parses as u64 → Number branch (line 172)
         let v = naive_yaml_to_json("delay_days: 3");
         assert_eq!(v["delay_days"], serde_json::Value::Number(3u64.into()));
     }
 
     #[test]
     fn naive_yaml_to_json_empty_value_branch() {
-        // "upstream_url:" — val="" → empty-object branch (line 174)
         let v = naive_yaml_to_json("upstream_url:");
         assert_eq!(
             v["upstream_url"],
@@ -118,10 +110,6 @@ upstream_url: "https://example.com"
         assert_eq!(def.delay_days, 7);
         assert_eq!(def.upstream_url, "https://pypi.org");
     }
-
-    // ---------------------------------------------------------------------------
-    // Settings deserialization (via serde_json::Value, as Loco uses it)
-    // ---------------------------------------------------------------------------
 
     #[test]
     fn settings_from_none_returns_defaults() {
@@ -162,10 +150,6 @@ upstream_url: "https://example.com"
         assert_eq!(s.proxy, ProxyConfig::default());
     }
 
-    // ---------------------------------------------------------------------------
-    // Helper — parse YAML into T via serde_json round-trip (same path Loco uses)
-    // ---------------------------------------------------------------------------
-
     /// Deserialize a YAML string into T.
     ///
     /// In tests we use `serde_json` round-trip to mirror Loco's own behaviour
@@ -173,14 +157,6 @@ upstream_url: "https://example.com"
     /// context).  A direct `serde_yaml` parse also works since the types are
     /// compatible, but using JSON keeps the test path realistic.
     fn serde_yaml_from_str<T: for<'de> Deserialize<'de>>(s: &str) -> T {
-        // Parse YAML → serde_yaml::Value → JSON string → serde_json::Value → T
-        // We avoid a `serde_yaml` dependency by instead using serde_json
-        // with a hand-crafted JSON string for simple cases, but the cleanest
-        // approach is to use serde_json directly with a JSON literal.
-        //
-        // For the tests above the inputs are simple enough that we convert YAML
-        // to JSON ourselves. Since we already have serde_json in scope and the
-        // test inputs are trivial, we inline a tiny YAML→JSON mapper here.
         let json_value = naive_yaml_to_json(s);
         serde_json::from_value(json_value).expect("deserialization failed")
     }

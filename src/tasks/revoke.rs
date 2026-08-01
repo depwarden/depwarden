@@ -17,10 +17,6 @@ use crate::models::_entities::package_approvals;
 
 pub struct Revoke;
 
-// ---------------------------------------------------------------------------
-// Business logic
-// ---------------------------------------------------------------------------
-
 /// Delete approval rows for `package`.
 ///
 /// When `version` is `Some`, only the rows matching that exact
@@ -46,10 +42,6 @@ pub async fn delete_approval(
     let result = query.exec(db).await?;
     Ok(result.rows_affected)
 }
-
-// ---------------------------------------------------------------------------
-// Task implementation
-// ---------------------------------------------------------------------------
 
 #[async_trait]
 impl task::Task for Revoke {
@@ -90,10 +82,6 @@ impl task::Task for Revoke {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,8 +89,6 @@ mod tests {
     use loco_rs::{boot::BootResult, task::Task as _, testing::prelude::boot_test};
     use sea_orm::PaginatorTrait;
     use serial_test::serial;
-
-    // -- shared helpers ------------------------------------------------------
 
     /// Insert one approval row for `(package, version)`.
     async fn seed(db: &sea_orm::DatabaseConnection, package: &str, version: &str) {
@@ -137,8 +123,6 @@ mod tests {
         task::Vars::from_cli_args(args)
     }
 
-    // -- unit-style tests: delete_approval ----------------------------------
-
     /// A table of `delete_approval` scenarios. Each case seeds a distinct
     /// package, deletes with `target`, and asserts both the deleted count and
     /// the rows that survive — covering the `Some` (version filter) and `None`
@@ -153,39 +137,39 @@ mod tests {
             expect_deleted: u64,
             expect_remaining: u64,
         }
+        let empty_table_deletes_nothing = Case {
+            package: "nonexistent",
+            seed: &[],
+            target: Some("0.0.0"),
+            expect_deleted: 0,
+            expect_remaining: 0,
+        };
+        let exact_match_removes_single_row = Case {
+            package: "requests",
+            seed: &["2.32.0"],
+            target: Some("2.32.0"),
+            expect_deleted: 1,
+            expect_remaining: 0,
+        };
+        let version_filter_spares_others = Case {
+            package: "flask",
+            seed: &["2.0.0", "3.0.0"],
+            target: Some("2.0.0"),
+            expect_deleted: 1,
+            expect_remaining: 1,
+        };
+        let none_version_revokes_all = Case {
+            package: "certifi",
+            seed: &["2024.2.2", "2024.6.2"],
+            target: None,
+            expect_deleted: 2,
+            expect_remaining: 0,
+        };
         let cases = [
-            // Empty table → 0 rows affected, no error.
-            Case {
-                package: "nonexistent",
-                seed: &[],
-                target: Some("0.0.0"),
-                expect_deleted: 0,
-                expect_remaining: 0,
-            },
-            // Exact match removes the single row.
-            Case {
-                package: "requests",
-                seed: &["2.32.0"],
-                target: Some("2.32.0"),
-                expect_deleted: 1,
-                expect_remaining: 0,
-            },
-            // Only the matching version is removed; the other survives.
-            Case {
-                package: "flask",
-                seed: &["2.0.0", "3.0.0"],
-                target: Some("2.0.0"),
-                expect_deleted: 1,
-                expect_remaining: 1,
-            },
-            // `None` version deletes every row for the package.
-            Case {
-                package: "certifi",
-                seed: &["2024.2.2", "2024.6.2"],
-                target: None,
-                expect_deleted: 2,
-                expect_remaining: 0,
-            },
+            empty_table_deletes_nothing,
+            exact_match_removes_single_row,
+            version_filter_spares_others,
+            none_version_revokes_all,
         ];
 
         let boot: BootResult = boot_test::<App>().await.expect("boot failed");
@@ -208,8 +192,6 @@ mod tests {
         }
     }
 
-    // -- integration tests: run() -------------------------------------------
-
     /// A table of `run()` scenarios covering all four success branches: revoke
     /// a specific version, no-match with a version, no-match revoke-all, and a
     /// revoke-all that clears multiple rows. Each completes without error and
@@ -222,31 +204,31 @@ mod tests {
             seed: &'static [&'static str],
             version: Option<&'static str>,
         }
+        let revoke_existing_by_version = Case {
+            package: "six",
+            seed: &["1.16.0"],
+            version: Some("1.16.0"),
+        };
+        let revoke_version_with_no_match = Case {
+            package: "ghost",
+            seed: &[],
+            version: Some("9.9.9"),
+        };
+        let revoke_all_with_no_approvals = Case {
+            package: "ghost-all",
+            seed: &[],
+            version: None,
+        };
+        let revoke_all_removes_every_version = Case {
+            package: "pillow",
+            seed: &["10.2.0", "10.3.0"],
+            version: None,
+        };
         let cases = [
-            // Revoke an existing approval by version.
-            Case {
-                package: "six",
-                seed: &["1.16.0"],
-                version: Some("1.16.0"),
-            },
-            // Nothing matches the given version → success, nothing revoked.
-            Case {
-                package: "ghost",
-                seed: &[],
-                version: Some("9.9.9"),
-            },
-            // Revoke-all on a package with no approvals → success.
-            Case {
-                package: "ghost-all",
-                seed: &[],
-                version: None,
-            },
-            // Revoke-all removes every version for the package.
-            Case {
-                package: "pillow",
-                seed: &["10.2.0", "10.3.0"],
-                version: None,
-            },
+            revoke_existing_by_version,
+            revoke_version_with_no_match,
+            revoke_all_with_no_approvals,
+            revoke_all_removes_every_version,
         ];
 
         let boot: BootResult = boot_test::<App>().await.expect("boot failed");
@@ -292,7 +274,6 @@ mod tests {
     /// Exercises the `?` error arm on line 42.
     #[tokio::test]
     async fn test_delete_approval_propagates_db_error() {
-        // No migrations run → "no such table: package_approvals" → DbErr.
         let db = sea_orm::Database::connect("sqlite::memory:")
             .await
             .expect("in-memory SQLite failed");
@@ -310,7 +291,6 @@ mod tests {
     async fn test_run_propagates_db_error_from_delete() {
         let boot: BootResult = boot_test::<App>().await.expect("boot failed");
         let mut ctx = boot.app_context.clone();
-        // Replace with bare in-memory SQLite (no schema).
         ctx.db = sea_orm::Database::connect("sqlite::memory:")
             .await
             .expect("in-memory SQLite failed");

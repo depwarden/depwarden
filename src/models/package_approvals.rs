@@ -68,8 +68,6 @@ pub async fn find_by_package(
 /// # Errors
 ///
 /// Returns the `SeaORM` `DbErr` if the SELECT query fails.
-// Concrete `HashSet<_>` return type is the simplest shape for callers
-// (`filter.rs`, `list_pending.rs`) that just need membership checks;
 pub async fn find_approved(
     db: &sea_orm::DatabaseConnection,
     package: &str,
@@ -123,7 +121,6 @@ mod tests {
                 approved_by: "alice",
                 note: Some("reviewed and approved"),
             },
-            // No note — `note` is persisted as NULL.
             NewApproval {
                 package: "urllib3",
                 version: "1.26.18",
@@ -206,7 +203,6 @@ mod tests {
                 approved_by: "bob",
                 note: Some("audited"),
             },
-            // A different package — must not appear in results.
             NewApproval {
                 package: "werkzeug",
                 version: "3.0.0",
@@ -288,8 +284,6 @@ mod tests {
         );
     }
 
-    // -- find_approved --------------------------------------------------------
-
     /// `find_approved` returns only the subset of requested versions that
     /// have an approval row, resolved in a single query, excluding both a
     /// version that was never approved and one approved for a different
@@ -313,7 +307,6 @@ mod tests {
                 approved_by: "bob",
                 note: None,
             },
-            // Different package, same version string — must not leak in.
             NewApproval {
                 package: "polars",
                 version: "2.3.0",
@@ -327,7 +320,7 @@ mod tests {
         let versions = vec![
             "2.1.0".to_string(),
             "2.2.0".to_string(),
-            "2.3.0".to_string(), // not approved for pandas
+            "2.3.0".to_string(),
         ];
 
         let found = find_approved(db, "pandas", &versions)
@@ -360,7 +353,6 @@ mod tests {
     /// `find_approved` propagates a DB error (bare `SQLite` with no schema).
     #[tokio::test]
     async fn test_find_approved_propagates_db_error() {
-        // No migrations run → "no such table: package_approvals" → DbErr.
         let db = sea_orm::Database::connect("sqlite::memory:")
             .await
             .expect("in-memory SQLite failed");

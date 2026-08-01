@@ -23,17 +23,9 @@ use crate::{
     pypi::{fetch_simple_index, PackageFile, PypiError, UpstreamRef},
 };
 
-// ---------------------------------------------------------------------------
-// Shared HTTP client — stored in SharedStore so it is reused across requests.
-// ---------------------------------------------------------------------------
-
 /// Wrapper so `reqwest::Client` can live in Loco's `SharedStore`.
 #[derive(Clone)]
 pub struct HttpClient(pub reqwest::Client);
-
-// ---------------------------------------------------------------------------
-// GET /simple/
-// ---------------------------------------------------------------------------
 
 /// Proxy the `PyPI` root simple index to the caller without filtering.
 ///
@@ -72,8 +64,6 @@ pub async fn root_index(
     let mut headers = HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, content_type);
 
-    // ctx is kept in the signature so Loco's SharedStore extractors compile
-    // against the same `AppContext` state type.
     drop(ctx);
 
     Ok((
@@ -83,10 +73,6 @@ pub async fn root_index(
     )
         .into_response())
 }
-
-// ---------------------------------------------------------------------------
-// GET /simple/{package}/
-// ---------------------------------------------------------------------------
 
 /// Serve a filtered package index.
 ///
@@ -109,13 +95,11 @@ pub async fn package_index(
     Path(package): Path<String>,
     headers: HeaderMap,
 ) -> Result<Response> {
-    // 1. Decide format from Accept header.
     let accept_json = headers
         .get(header::ACCEPT)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.contains("application/vnd.pypi.simple.v1+json"));
 
-    // 2. Fetch from upstream.
     let target = UpstreamRef {
         base_url: &config.upstream_url,
         package: &package,
@@ -128,7 +112,6 @@ pub async fn package_index(
         Err(e) => return Err(loco_rs::Error::Message(format!("upstream error: {e}"))),
     };
 
-    // 3. Apply approval filter.
     let filtered = filter_index(
         FilterEnv {
             db: &ctx.db,
@@ -141,22 +124,16 @@ pub async fn package_index(
     .await
     .map_err(|e| loco_rs::Error::Message(format!("filter error: {e}")))?;
 
-    // 4. If nothing remains, the package is effectively invisible.
     if filtered.files.is_empty() {
         return Ok((StatusCode::NOT_FOUND, "Not Found").into_response());
     }
 
-    // 5. Serialise.
     if accept_json {
         Ok(render_json(&package, &filtered.files).into_response())
     } else {
         Ok(render_html(&package, &filtered.files).into_response())
     }
 }
-
-// ---------------------------------------------------------------------------
-// Serialisers
-// ---------------------------------------------------------------------------
 
 /// Render the approved files as a minimal PEP 503 HTML simple index.
 fn render_html(package: &str, files: &[PackageFile]) -> impl IntoResponse {
@@ -236,10 +213,6 @@ fn render_json(package: &str, files: &[PackageFile]) -> impl IntoResponse {
     )
 }
 
-// ---------------------------------------------------------------------------
-// Helper
-// ---------------------------------------------------------------------------
-
 /// Minimal HTML escaping for attribute values and text content.
 fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -247,10 +220,6 @@ fn html_escape(s: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
 }
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests {
@@ -260,8 +229,6 @@ mod tests {
     use chrono::Utc;
     use loco_rs::testing::prelude::boot_test;
     use serial_test::serial;
-
-    // ── helpers ──────────────────────────────────────────────────────────────
 
     /// Return a [`chrono::NaiveDateTime`] that is `days` days before now (UTC).
     fn days_ago(days: i64) -> chrono::NaiveDateTime {
@@ -370,8 +337,6 @@ mod tests {
             .to_string()
     }
 
-    // ── test_get_simple_package_html ─────────────────────────────────────────
-
     /// GET /simple/requests/ with HTML Accept, delay=0 → 200 HTML with all
     /// versions present and using the correct PEP 503 HTML structure.
     #[tokio::test]
@@ -390,8 +355,6 @@ mod tests {
         ];
 
         let mut upstream = mockito::Server::new_async().await;
-        // delay=0 — all versions approved regardless of upload time, but the
-        // filter still fetches upload times for versions absent from the DB.
         let index_mock = mock_html_index(&mut upstream, pkg, &files).await;
         let json_mock = mock_upload_json(&mut upstream, pkg, &[("2.31.0", 3), ("2.32.0", 2)]).await;
 
@@ -410,7 +373,6 @@ mod tests {
         );
 
         let body = resp.text();
-        // Both versions must appear (delay=0).
         assert!(
             body.contains("requests-2.31.0.tar.gz"),
             "old version must be present"
@@ -419,15 +381,12 @@ mod tests {
             body.contains("requests-2.32.0.tar.gz"),
             "new version must be present (delay=0)"
         );
-        // Verify PEP 503 structure.
         assert!(
             body.contains("<title>Links for requests</title>"),
             "must have title"
         );
         assert!(body.contains("<h1>Links for requests</h1>"), "must have h1");
     }
-
-    // ── test_get_simple_package_json ─────────────────────────────────────────
 
     /// GET /simple/requests/ with PEP 691 JSON Accept → 200 JSON with correct
     /// Content-Type, api-version, name, files array including hashes and yanked.
@@ -437,8 +396,6 @@ mod tests {
         let pkg = "requests";
 
         let boot = boot_test::<App>().await.expect("boot failed");
-        // Pre-load version as old enough to pass any delay gate, so no
-        // upload-time fetch happens.
         package_versions::insert(&boot.app_context.db, pkg, "2.31.0", days_ago(10))
             .await
             .expect("insert failed");
@@ -478,7 +435,6 @@ mod tests {
         assert_eq!(parsed["name"], "requests");
         let files = parsed["files"].as_array().expect("files must be array");
         assert!(!files.is_empty(), "files array must be non-empty");
-        // Verify required PEP 691 fields are present.
         let first_file = &files[0];
         assert!(
             first_file["filename"].is_string(),
@@ -493,8 +449,6 @@ mod tests {
         assert!(first_file["yanked"].is_boolean(), "yanked must be present");
     }
 
-    // ── test_get_simple_package_filters_new_version ──────────────────────────
-
     /// delay=7, one version uploaded 1 day ago (blocked), one 10 days ago
     /// (approved) → only the old one appears in the response.
     #[tokio::test]
@@ -503,7 +457,6 @@ mod tests {
         let pkg = "requests";
 
         let boot = boot_test::<App>().await.expect("boot failed");
-        // Pre-populate the old version so it is already known to the DB.
         package_versions::insert(&boot.app_context.db, pkg, "2.31.0", days_ago(10))
             .await
             .expect("insert failed");
@@ -542,8 +495,6 @@ mod tests {
         );
     }
 
-    // ── test_get_simple_package_404_when_all_filtered ────────────────────────
-
     /// delay=7, all listed versions are newer than 7 days → 404.
     #[tokio::test]
     #[serial]
@@ -567,8 +518,6 @@ mod tests {
         assert_eq!(resp.status_code(), StatusCode::NOT_FOUND);
     }
 
-    // ── test_get_simple_package_maps_upstream_error ─────────────────────────
-
     /// How an upstream error status for the simple index maps onto the proxy
     /// response:
     /// - `404` → `PypiError::NotFound`, proxied verbatim as `404`.
@@ -576,7 +525,6 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn test_get_simple_package_maps_upstream_error() {
-        // (package, upstream status, expected proxy status)
         let cases = [
             ("ghost-pkg", 404, StatusCode::NOT_FOUND),
             ("broken-pkg", 503, StatusCode::INTERNAL_SERVER_ERROR),
@@ -599,8 +547,6 @@ mod tests {
             assert_eq!(resp.status_code(), expected, "package {pkg}");
         }
     }
-
-    // ── test_get_simple_root ─────────────────────────────────────────────────
 
     /// GET /simple/ proxies the upstream root index verbatim.
     #[tokio::test]
@@ -631,8 +577,6 @@ mod tests {
         assert!(body.contains("flask"), "root index must list all packages");
     }
 
-    // ── test_render_html_escaping ─────────────────────────────────────────────
-
     /// Verify that `render_html` escapes special characters in the URL (href),
     /// filename (link text), and data-requires-python attribute, and that
     /// data-yanked and data-requires-python are emitted correctly.
@@ -644,8 +588,6 @@ mod tests {
         use axum::body::to_bytes;
 
         let files = vec![
-            // File with a quote in the URL (potential attribute injection), yanked,
-            // and a requires-python with a < character.
             PackageFile {
                 filename: "my-pkg-1.0.tar.gz".to_string(),
                 url: "/packages/my-pkg-1.0.tar.gz#sha256=ab\"cd".to_string(),
@@ -653,7 +595,6 @@ mod tests {
                 yanked: true,
                 hashes: std::collections::HashMap::new(),
             },
-            // File with an ampersand in filename and no requires-python.
             PackageFile {
                 filename: "pkg&name-2.0.tar.gz".to_string(),
                 url: "/packages/pkg&name-2.0.tar.gz".to_string(),
@@ -663,7 +604,6 @@ mod tests {
             },
         ];
 
-        // Call render_html and collect the response body via IntoResponse.
         let response = render_html("my-pkg", &files).into_response();
         let body_bytes = tokio::runtime::Runtime::new()
             .unwrap()
@@ -671,7 +611,6 @@ mod tests {
             .unwrap();
         let body = std::str::from_utf8(&body_bytes).unwrap();
 
-        // Title and h1 must use the package name.
         assert!(
             body.contains("<title>Links for my-pkg</title>"),
             "title missing: {body}"
@@ -681,44 +620,35 @@ mod tests {
             "h1 missing: {body}"
         );
 
-        // The quote in the URL must be HTML-escaped so it cannot break out of
-        // the href attribute.
         assert!(
             body.contains("href=\"/packages/my-pkg-1.0.tar.gz#sha256=ab&quot;cd\""),
             "href quote must be escaped: {body}"
         );
-        // The raw un-escaped quote must NOT appear inside an attribute value.
         assert!(
             !body.contains("sha256=ab\"cd"),
             "raw quote must not appear in href: {body}"
         );
 
-        // data-yanked must be present for the yanked file.
         assert!(
             body.contains("data-yanked=\"\""),
             "data-yanked missing: {body}"
         );
 
-        // data-requires-python with < and > must be escaped.
         assert!(
             body.contains("data-requires-python=\"&gt;=3.8,&lt;4\""),
             "data-requires-python not escaped: {body}"
         );
 
-        // Ampersand in filename must be escaped in link text.
         assert!(
             body.contains("pkg&amp;name-2.0.tar.gz"),
             "ampersand in filename must be escaped: {body}"
         );
 
-        // The not-yanked file must not have data-yanked.
         assert!(
             !body.contains("pkg&amp;name-2.0.tar.gz\" data-yanked"),
             "non-yanked file must not have data-yanked: {body}"
         );
     }
-
-    // ── test_root_index_upstream_unreachable_returns_error ───────────────────
 
     /// When the upstream host is unreachable the `root_index` handler must
     /// return a Loco `Error::Message` (exercising the `.map_err` on line 69).
@@ -726,16 +656,12 @@ mod tests {
     #[serial]
     async fn root_index_upstream_unreachable_returns_error() {
         let boot = boot_test::<App>().await.expect("boot failed");
-        // Point at an invalid address (port 1 is always refused) so `send()`
-        // fails immediately.
-        let server = build_server(&boot, 7, "http://127.0.0.1:1".to_string());
+        let unreachable_upstream = "http://127.0.0.1:1".to_string();
+        let server = build_server(&boot, 7, unreachable_upstream);
         let resp = server.get("/simple/").await;
 
-        // Loco converts unhandled errors to 500.
         assert_eq!(resp.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
     }
-
-    // ── test_root_index_no_content_type_uses_default ─────────────────────────
 
     /// When the upstream response has no `Content-Type` header the handler
     /// must fall back to `text/html; charset=utf-8` (exercising line 75).
@@ -746,8 +672,6 @@ mod tests {
         let mock = upstream
             .mock("GET", "/simple/")
             .with_status(200)
-            // Deliberately omit `with_header("content-type", ...)` so the
-            // upstream response has no Content-Type.
             .with_body("<html><body>index</body></html>")
             .create_async()
             .await;
@@ -765,8 +689,6 @@ mod tests {
         );
     }
 
-    // ── test_root_index_truncated_body_returns_error ─────────────────────────
-
     /// When the upstream closes the connection before sending the full body,
     /// `bytes()` fails and the handler returns an error (exercising line 81).
     ///
@@ -779,19 +701,14 @@ mod tests {
         use tokio::io::AsyncWriteExt as _;
         use tokio::net::TcpListener;
 
-        // Bind on an OS-assigned port.
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
 
-        // Spawn a task: accept one connection, write headers only, then drop.
         tokio::spawn(async move {
-            // unwrap: accept always succeeds on a just-bound local listener.
             let (mut stream, _) = listener.accept().await.unwrap();
-            // Send a response that claims 1000 bytes of body but sends none.
             let _ = stream
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n")
                 .await;
-            // Dropping `stream` closes the connection → reqwest bytes() fails.
         });
 
         let boot = boot_test::<App>().await.expect("boot failed");
@@ -810,8 +727,6 @@ mod tests {
         assert_eq!(resp.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 
-    // ── test_package_index_db_error_returns_error ────────────────────────────
-
     /// When the database has no schema, `filter_index` returns a
     /// `FilterError::Database` error, which hits the `.map_err` at line 136.
     ///
@@ -822,8 +737,6 @@ mod tests {
     async fn package_index_db_error_returns_error() {
         let pkg = "requests";
 
-        // Build a mock upstream that returns a valid simple-index response so
-        // the fetch step succeeds and we reach the filter step.
         let mut upstream = mockito::Server::new_async().await;
         let files = [(
             "requests-2.31.0.tar.gz",
@@ -837,9 +750,6 @@ mod tests {
             .create_async()
             .await;
 
-        // Boot normally to get a valid AppContext template, then swap the DB with
-        // a bare in-memory SQLite (no schema) so filter_index fails on the first
-        // table access.
         let boot = boot_test::<App>().await.expect("boot failed");
         let mut ctx = boot.app_context.clone();
         ctx.db = sea_orm::Database::connect("sqlite::memory:")
@@ -853,7 +763,6 @@ mod tests {
         let http = HttpClient(reqwest::Client::new());
         let headers = HeaderMap::new();
 
-        // Call the handler directly — it must return Err because the DB has no schema.
         let result = package_index(
             axum::extract::State(ctx),
             SharedStore(config),

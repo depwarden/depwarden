@@ -17,10 +17,6 @@ use loco_rs::task;
 use loco_rs::task::Task as _;
 use serial_test::serial;
 
-// ---------------------------------------------------------------------------
-// shared helpers
-// ---------------------------------------------------------------------------
-
 /// Build task CLI `Vars` from borrowed `(key, value)` pairs.
 fn cli_vars(pairs: &[(&str, &str)]) -> task::Vars {
     task::Vars::from_cli_args(
@@ -79,10 +75,6 @@ async fn approval_count(ctx: &AppContext, package: &str, version: Option<&str>) 
     query.count(&ctx.db).await.unwrap()
 }
 
-// ---------------------------------------------------------------------------
-// approve
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 #[serial]
 async fn integration_approve_inserts_row() {
@@ -131,10 +123,6 @@ async fn integration_approve_is_idempotent() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// revoke
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 #[serial]
 async fn integration_revoke_removes_approval() {
@@ -168,15 +156,10 @@ async fn integration_revoke_no_op_when_nothing_to_revoke() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// list_pending
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
 #[serial]
 async fn integration_list_pending_empty_when_delay_zero() {
     let ctx = helpers::app_context().await;
-    // test.yaml has delay_days=0, so every version is immediately available.
 
     let vars = cli_vars(&[]);
     ListPending
@@ -190,9 +173,8 @@ async fn integration_list_pending_empty_when_delay_zero() {
 async fn integration_list_pending_pending_versions_helper() {
     let ctx = helpers::app_context().await;
 
-    // Uploaded 1 hour ago — with delay=7 it is still pending.
-    let rows =
-        seed_version_and_list(&ctx, "pending-pkg", "3.0.0", chrono::Duration::hours(1)).await;
+    let uploaded_recently = chrono::Duration::hours(1);
+    let rows = seed_version_and_list(&ctx, "pending-pkg", "3.0.0", uploaded_recently).await;
 
     assert!(
         rows.iter()
@@ -215,10 +197,6 @@ async fn integration_list_pending_delete_approvals_helper() {
     assert_eq!(deleted, 1);
 }
 
-// ---------------------------------------------------------------------------
-// approve — specific-version-only semantics (integration level)
-// ---------------------------------------------------------------------------
-
 /// Running `approve` for a package that already has an approval for a
 /// *different* version must insert a new row — approvals are exact-version
 /// only, so an existing approval never covers any other version.
@@ -227,7 +205,6 @@ async fn integration_list_pending_delete_approvals_helper() {
 async fn integration_approve_inserts_new_row_for_different_version() {
     let ctx = helpers::app_context().await;
 
-    // Seed an approval for one specific version.
     seed_approval(&ctx, "specific-pkg", "1.0.0").await;
 
     let vars = cli_vars(&[
@@ -245,10 +222,6 @@ async fn integration_approve_inserts_new_row_for_different_version() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// list_pending — days_remaining sign check
-// ---------------------------------------------------------------------------
-
 /// `days_remaining` must be positive for a recently uploaded version that is
 /// still inside the quarantine window.
 #[tokio::test]
@@ -256,7 +229,8 @@ async fn integration_approve_inserts_new_row_for_different_version() {
 async fn integration_list_pending_days_remaining_is_positive_for_quarantined_version() {
     let ctx = helpers::app_context().await;
 
-    let rows = seed_version_and_list(&ctx, "days-pkg", "1.0.0", chrono::Duration::hours(2)).await;
+    let uploaded_recently = chrono::Duration::hours(2);
+    let rows = seed_version_and_list(&ctx, "days-pkg", "1.0.0", uploaded_recently).await;
     let row = rows
         .iter()
         .find(|r| r.package == "days-pkg" && r.version == "1.0.0")
@@ -267,9 +241,9 @@ async fn integration_list_pending_days_remaining_is_positive_for_quarantined_ver
         "days_remaining should be positive ({}) for a version still in quarantine",
         row.days_remaining
     );
-    // Rough upper bound: uploaded 2 hours ago with 7-day window → < 7 days left
+    let full_quarantine_window = f64::from(QUARANTINE_DAYS);
     assert!(
-        row.days_remaining < 7.0,
+        row.days_remaining < full_quarantine_window,
         "days_remaining ({}) must be < delay_days for a version that has been out for 2 hours",
         row.days_remaining
     );
@@ -282,8 +256,9 @@ async fn integration_list_pending_days_remaining_is_positive_for_quarantined_ver
 async fn integration_list_pending_excludes_versions_beyond_quarantine_window() {
     let ctx = helpers::app_context().await;
 
-    // Uploaded 10 days ago — outside a 7-day window, so it won't be in the list.
-    let rows = seed_version_and_list(&ctx, "old-pkg", "0.1.0", chrono::Duration::days(10)).await;
+    let uploaded_before_quarantine_cutoff = chrono::Duration::days(10);
+    let rows =
+        seed_version_and_list(&ctx, "old-pkg", "0.1.0", uploaded_before_quarantine_cutoff).await;
 
     assert!(
         rows.iter()

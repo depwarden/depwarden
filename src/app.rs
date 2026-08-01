@@ -103,10 +103,6 @@ impl Hooks for App {
         let settings = Settings::from_json(ctx.config.settings.as_ref())
             .map_err(|e| Error::Message(format!("invalid proxy settings: {e}")))?;
         ctx.shared_store.insert(settings.proxy);
-        // Explicit timeouts so a hung/slow upstream can't tie up `/simple/`
-        // requests indefinitely. `build()` only fails if the TLS backend
-        // cannot initialise, an unrecoverable boot-time condition, so panicking
-        // here (rather than propagating `Result`) is appropriate.
         let http_client = reqwest::Client::builder()
             .timeout(UPSTREAM_REQUEST_TIMEOUT)
             .connect_timeout(UPSTREAM_CONNECT_TIMEOUT)
@@ -119,8 +115,7 @@ impl Hooks for App {
     /// Register the `PyPI` simple-index proxy routes directly on the Axum router
     /// so that trailing-slash paths (`/simple/` and `/simple/{package}/`) are
     /// preserved verbatim — Loco's `Routes` normalizer strips trailing slashes.
-    async fn before_routes(ctx: &AppContext) -> Result<AxumRouter<AppContext>> {
-        let _ = ctx; // AppContext state is applied after this fn returns
+    async fn before_routes(_ctx: &AppContext) -> Result<AxumRouter<AppContext>> {
         Ok(AxumRouter::new()
             .route("/simple/", get(root_index))
             .route("/simple/{package}/", get(package_index)))
@@ -153,15 +148,6 @@ impl Hooks for App {
         Ok(())
     }
 }
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-//
-// These exercise the `Hooks` methods that the Loco test-boot path does not
-// invoke on its own (metadata, task/worker registration, lifecycle stubs) plus
-// the error branch of `after_context`, so the whole file is covered by the
-// strict coverage gate rather than excluded from it.
 
 #[cfg(test)]
 mod tests {
