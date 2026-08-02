@@ -1,0 +1,27 @@
+Dockerfile
+  s_d2406515100ef0::t_6520070544331d 46,61-62,71
+justfile
+  s_d2406515100ef0::t_85e3831c0df793 156-159,163-170,175-176
+  s_d2406515100ef0::t_5aa94519d974fa 139
+Cargo.toml
+  s_d2406515100ef0::t_de4212f634b79a 6
+  s_d2406515100ef0::t_bb1b527a232d18 36
+README.md
+  s_d2406515100ef0::t_f37550732c3096 127
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "602d8c5b68bcc1d9d24f1981f3ff350a5090ef93",
+  "prompts": {},
+  "sessions": {
+    "s_d2406515100ef0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "d0a8e557-c48e-4c3c-af36-ad98662c122b",
+        "model": "claude-opus-4-8"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    }
+  }
+}
