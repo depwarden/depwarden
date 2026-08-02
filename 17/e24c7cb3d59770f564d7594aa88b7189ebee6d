@@ -1,0 +1,67 @@
+src/controllers/simple.rs
+  s_8bcc6c7abb83ad::t_e59400dc1c0d21 62
+  s_8bcc6c7abb83ad::t_bb64845142221e 103-104,107,122,134,136
+  s_8bcc6c7abb83ad::t_96263e47bd03b8 32-34,38-40
+  s_8bcc6c7abb83ad::t_0cdfea05ee3fa5 729-731,734-737,741,756,759-768,770,772,774-775
+  s_8bcc6c7abb83ad::t_10b0585b3ab3d9 553-586
+  s_8bcc6c7abb83ad::t_223d40b32dec0e 751,773,776
+src/tasks/approve.rs
+  s_8bcc6c7abb83ad::t_37600c7554ec02 354-383
+  s_8bcc6c7abb83ad::t_6f60999e0a5635 98
+  s_8bcc6c7abb83ad::t_4ec248c4bdfd31 110
+  s_8bcc6c7abb83ad::t_a39330db69084d 95
+AGENTS.md
+  s_7fd8baafe3dbd9::t_89c87d57e54919 95-109
+  s_7fd8baafe3dbd9::t_8636ff56ceae18 78-82
+  s_7fd8baafe3dbd9::t_d950d17d6d1e03 135-138
+  s_7fd8baafe3dbd9::t_9851f221aca9de 1
+  s_7fd8baafe3dbd9::t_b37a4b6a5e4028 23-31
+src/tasks/revoke.rs
+  s_8bcc6c7abb83ad::t_6f60999e0a5635 61
+  s_8bcc6c7abb83ad::t_db9841e52b0be7 58,66
+src/filter.rs
+  s_8bcc6c7abb83ad::t_bd3a05e3501c1b 175-176
+  s_8bcc6c7abb83ad::t_406a72b03d54f7 748-753,767-770
+  s_8bcc6c7abb83ad::t_94fc5c505c7936 109-112
+src/pypi/mod.rs
+  s_8bcc6c7abb83ad::t_cacf892005e8c1 65,67-68,70-88
+  s_8bcc6c7abb83ad::t_a86a15aa46b28c 66
+  s_8bcc6c7abb83ad::t_edfd85b328261a 270,274,276
+  s_8bcc6c7abb83ad::t_a80615bac3f056 385
+  s_8bcc6c7abb83ad::t_ff3f380434a5c8 436-455
+  s_8bcc6c7abb83ad::t_9c459ea024998d 315
+  s_8bcc6c7abb83ad::t_fad7806df0a897 492,496,503,510,516,518,523-546
+  s_8bcc6c7abb83ad::t_ad5e9247ed14d4 119-127,140-143
+  s_8bcc6c7abb83ad::t_44473d3bfb370a 435,547,620,631-650
+  s_8bcc6c7abb83ad::t_91192443571352 49-50
+  s_8bcc6c7abb83ad::t_71c5c1fd0769b9 69
+  s_8bcc6c7abb83ad::t_8f561e3efbf8db 600-601,603,609-619
+  s_8bcc6c7abb83ad::t_09652ac6552710 48
+  s_8bcc6c7abb83ad::t_d5b4a609fb7dab 356-361,368,377
+  s_8bcc6c7abb83ad::t_c2b4028672c104 548
+  s_8bcc6c7abb83ad::t_6f88639dd1bc52 621
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "17e24c7cb3d59770f564d7594aa88b7189ebee6d",
+  "prompts": {},
+  "sessions": {
+    "s_7fd8baafe3dbd9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "83139362-a5c7-4170-84fc-fff40b21d5cd",
+        "model": "claude-opus-4-8"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    },
+    "s_8bcc6c7abb83ad": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "46916f42-1a06-4d2d-a41f-6c2ef5c72519",
+        "model": "claude-opus-4-8"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    }
+  }
+}
