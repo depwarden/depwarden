@@ -1,0 +1,34 @@
+justfile
+  s_8bcc6c7abb83ad::t_34f5b594de581a 135
+  s_8bcc6c7abb83ad::t_ed650e65ef2456 112-133,136-148
+  s_8bcc6c7abb83ad::t_05e689ee9c45da 134
+src/controllers/simple.rs
+  s_8bcc6c7abb83ad::t_5f1287c2308f2d 498-505
+  s_8bcc6c7abb83ad::t_85c61c6232b56a 718
+  s_8bcc6c7abb83ad::t_b498a5addf61f9 224-225,229
+  s_8bcc6c7abb83ad::t_e3d266d50ad490 781-788,793,796-800
+  s_8bcc6c7abb83ad::t_1351d7e658fb8e 708-710,715-717,723-732,734-747
+  s_8bcc6c7abb83ad::t_63d8fb1c8973be 254-256,258-259,261-267,269-270,272
+  s_8bcc6c7abb83ad::t_52dd7c179b5487 208
+  s_8bcc6c7abb83ad::t_1082278063f0d4 226-228,711-714,719-722,789-792,795
+  s_8bcc6c7abb83ad::t_143b9f0f4b1cf1 436-443
+prek.toml
+  s_8bcc6c7abb83ad::t_cccb7d1b243d95 135-143
+  s_8bcc6c7abb83ad::t_9a1157a23366e8 134
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "7cc89fd1c62ec9ad7674b8928098e094fb2af32b",
+  "prompts": {},
+  "sessions": {
+    "s_8bcc6c7abb83ad": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "46916f42-1a06-4d2d-a41f-6c2ef5c72519",
+        "model": "claude-opus-4-8"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    }
+  }
+}
