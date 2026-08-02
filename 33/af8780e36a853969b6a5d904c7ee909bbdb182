@@ -1,0 +1,57 @@
+tests/tasks_test.rs
+  s_8bcc6c7abb83ad::t_90cd9fe053963f 161,188
+Dockerfile
+  s_8bcc6c7abb83ad::t_1f815910841871 49
+src/tasks/revoke.rs
+  s_8bcc6c7abb83ad::t_90cd9fe053963f 275,288
+src/controllers/simple.rs
+  s_8bcc6c7abb83ad::t_90cd9fe053963f 66,90,207-266,667-718,724-725,747,790-791,804-805,863-865,877-878
+.opencode/plugins/no-verify.js
+  s_8bcc6c7abb83ad::t_06e18c310e947a 16
+.claude/skills/jina-fallback/SKILL.md
+  s_8bcc6c7abb83ad::t_272516666b4075 15
+  s_8bcc6c7abb83ad::t_88a78b2febdb2b 24-25
+src/pypi/mod.rs
+  s_8bcc6c7abb83ad::t_90cd9fe053963f 1-5,56,89,746-770,998-1001
+justfile
+  s_8bcc6c7abb83ad::t_a5f023ff809199 198-205
+  s_8bcc6c7abb83ad::t_97a3b10716480b 36
+  s_8bcc6c7abb83ad::t_66e9fb23c9bce7 54-55
+src/tasks/list_pending.rs
+  s_8bcc6c7abb83ad::t_90cd9fe053963f 30-32
+.claude/hooks/pre-commit
+  s_8bcc6c7abb83ad::t_5027e13382941c 26
+  s_8bcc6c7abb83ad::t_3b269325402b82 12
+  s_8bcc6c7abb83ad::t_bd497165703748 20
+  s_8bcc6c7abb83ad::t_bd61395cc0c44b 43
+src/config.rs
+  s_8bcc6c7abb83ad::t_90cd9fe053963f 66-71,78-79,86-87
+migration/src/m20240101_000002_create_package_approvals.rs
+  s_8bcc6c7abb83ad::t_90cd9fe053963f 1-4
+README.md
+  s_8bcc6c7abb83ad::t_db154f88ad3f9d 66-69
+src/tasks/approve.rs
+  s_8bcc6c7abb83ad::t_90cd9fe053963f 5
+prek.toml
+  s_8bcc6c7abb83ad::t_179378acf416ce 140
+migration/src/lib.rs
+  s_8bcc6c7abb83ad::t_90cd9fe053963f 1
+src/app.rs
+  s_8bcc6c7abb83ad::t_90cd9fe053963f 31-34,60-62,68,235-239,248
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "33af8780e36a853969b6a5d904c7ee909bbdb182",
+  "prompts": {},
+  "sessions": {
+    "s_8bcc6c7abb83ad": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "46916f42-1a06-4d2d-a41f-6c2ef5c72519",
+        "model": "claude-opus-4-8"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    }
+  }
+}
