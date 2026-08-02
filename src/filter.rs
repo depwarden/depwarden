@@ -39,7 +39,7 @@ pub enum FilterError {
 
 /// Bundled filter parameters for the approval pipeline. Shared by the public
 /// entry points ([`filter_index`], [`approved_versions`]) and the internal
-/// [`resolve_approved`] pipeline, so no per-layer re-bundling is needed.
+/// approval-resolution pipeline, so no per-layer re-bundling is needed.
 #[derive(Debug, Clone, Copy)]
 pub struct FilterEnv<'a> {
     pub db: &'a DatabaseConnection,

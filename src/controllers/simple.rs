@@ -77,7 +77,7 @@ pub async fn root_index(
 /// # Errors
 ///
 /// Returns a `loco_rs::Error::Message` if the approval [`filter_index`] step
-/// returns a [`FilterError`]. Upstream fetch failures are mapped to responses,
+/// returns a [`crate::filter::FilterError`]. Upstream fetch failures are mapped to responses,
 /// not errors: `NotFound` becomes a 404 and any other [`PypiError`] becomes a
 /// 502 `Bad Gateway`.
 pub async fn package_index(
