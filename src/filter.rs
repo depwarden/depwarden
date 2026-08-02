@@ -106,11 +106,10 @@ pub async fn filter_index(
 ///    fetch of the package's full release history. Only the versions that
 ///    were actually missing from the DB are inserted (avoids re-inserting
 ///    already-cached versions and avoids writing unrelated release history);
-///    the in-memory upload-time map is populated from the *entire* fetched
-///    result (so a version fetched incidentally, but not requested, is
-///    simply ignored later; a version we *did* ask about but that came back
-///    with a fresher timestamp than a stale cache entry is still resolved
-///    correctly). If the fetch fails, the error is logged (not propagated)
+///    the in-memory upload-time map is updated *only* for those missing
+///    versions, so an upstream fetch triggered by one version never
+///    overwrites the cached timestamp of an unrelated, already-resolved
+///    version. If the fetch fails, the error is logged (not propagated)
 ///    and any version still missing an upload time stays **not approved**
 ///    (safe default).
 /// 3. Batch-load manual approvals from `package_approvals` (one query for
@@ -172,9 +171,9 @@ async fn fetch_and_persist_missing(
     match pypi::fetch_upload_times(env.pypi_client, &target).await {
         Ok(fetched) => {
             for (version, dt) in &fetched {
-                let naive = dt.naive_utc();
-                upload_times.insert(version.clone(), naive);
                 if missing.contains(version.as_str()) {
+                    let naive = dt.naive_utc();
+                    upload_times.insert(version.clone(), naive);
                     let _ = package_versions::insert(env.db, env.package, version, naive).await;
                 }
             }
@@ -746,11 +745,12 @@ mod tests {
     }
 
     /// D2: when some requested versions are cached and others are missing, the
-    /// single upstream fetch inserts rows *only* for the missing versions, while
-    /// the in-memory approval decision uses the *full* fetched result. The
-    /// cached "1.0.0" row (20 days old) must stay untouched even though upstream
-    /// reports it fresh; only "2.0.0" is persisted. Asserted identically for both
-    /// public entry points via the shared `resolve_approved` pipeline.
+    /// single upstream fetch inserts rows *only* for the missing versions, and
+    /// the in-memory approval decision for the cached version keeps using its
+    /// own cached timestamp. The cached "1.0.0" row (20 days old) must stay
+    /// untouched even though upstream reports it fresh: its approval must be
+    /// independent of the fetch triggered by the missing "2.0.0". Asserted
+    /// identically for both public entry points via `resolve_approved`.
     async fn lazy_fetch_only_inserts_missing_versions(package: &'static str, entry: EntryPoint) {
         let mut server = mockito::Server::new_async().await;
         let body = pypi_json_body(&[("1.0.0", 1), ("2.0.0", 10)]);
@@ -764,9 +764,10 @@ mod tests {
         mock.assert_async().await;
         assert_eq!(
             approved,
-            vec!["2.0.0"],
-            "[{package}] only the truly-old version (2.0.0) should be approved; \
-             the stale cache entry is superseded by the fresh fetched timestamp"
+            vec!["1.0.0", "2.0.0"],
+            "[{package}] both old versions should be approved; the cached 1.0.0 \
+             keeps its 20-day-old timestamp and is not perturbed by the fetch \
+             triggered by the missing 2.0.0"
         );
 
         let stored = fx.cached_uploaded_at("1.0.0").await;

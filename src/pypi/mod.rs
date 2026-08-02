@@ -45,6 +45,9 @@ pub enum PypiError {
         value: String,
         source: chrono::ParseError,
     },
+
+    #[error("Invalid upstream URL '{value}': {reason}")]
+    InvalidUpstreamUrl { value: String, reason: String },
 }
 
 pub type Result<T> = std::result::Result<T, PypiError>;
@@ -57,6 +60,30 @@ pub type Result<T> = std::result::Result<T, PypiError>;
 pub struct UpstreamRef<'a> {
     pub base_url: &'a str,
     pub package: &'a str,
+}
+
+/// Normalize a project name per PEP 503: lowercase it and collapse every run of
+/// runs of `-`, `_`, or `.` characters into a single `-`.
+///
+/// This makes distinct spellings of the same project (`Flask_Foo`,
+/// `flask-foo`, `Flask.Foo`) collapse to one canonical key, so upstream lookups,
+/// the approval filter, and stored approval / package-version rows all agree.
+#[must_use]
+pub fn normalize_package_name(name: &str) -> String {
+    let mut normalized = String::with_capacity(name.len());
+    let mut in_separator_run = false;
+    for ch in name.chars() {
+        if matches!(ch, '-' | '_' | '.') {
+            if !in_separator_run {
+                normalized.push('-');
+                in_separator_run = true;
+            }
+        } else {
+            normalized.extend(ch.to_lowercase());
+            in_separator_run = false;
+        }
+    }
+    normalized
 }
 
 /// One concrete upstream endpoint for a package: which path family to hit
@@ -89,9 +116,15 @@ impl<'a> Endpoint<'a> {
     /// Build the upstream URL, carrying the package as a single percent-encoded
     /// path segment (`{base}/{prefix}/{package}/{suffix}`). Encoding always
     /// escapes `/` and `%`, so a package name can never smuggle an extra path
-    /// segment upstream. The assembled string is a valid absolute URL by
-    /// construction (a valid base plus a percent-encoded segment).
-    fn url(&self) -> Url {
+    /// segment upstream.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PypiError::InvalidUpstreamUrl`] when the configured base URL
+    /// does not form an absolute URL (e.g. an empty value or one missing a
+    /// scheme), so a misconfigured `upstream_url` surfaces as an error instead
+    /// of a panic.
+    fn url(&self) -> Result<Url> {
         let (target, prefix, suffix) = match self {
             Self::SimpleIndex { target, .. } => (target, "simple", ""),
             Self::ReleaseInfo { target } => (target, "pypi", "json"),
@@ -104,7 +137,10 @@ impl<'a> Endpoint<'a> {
             encoded,
             suffix
         );
-        Url::parse(&raw).expect("valid upstream URL from a valid base and encoded segment")
+        Url::parse(&raw).map_err(|source| PypiError::InvalidUpstreamUrl {
+            value: target.base_url.to_string(),
+            reason: source.to_string(),
+        })
     }
 
     /// The `Accept` header to send, if any. Only the simple index negotiates a
@@ -231,12 +267,13 @@ pub async fn fetch_simple_index(
         .unwrap_or("")
         .to_string();
 
+    let request_url = response.url().clone();
     let body = response.text().await?;
 
     if is_json_content_type(&content_type) {
-        parse_pep691_json(&body)
+        parse_pep691_json(&body, &request_url)
     } else {
-        Ok(parse_html_simple_index(&body))
+        Ok(parse_html_simple_index(&body, &request_url))
     }
 }
 
@@ -275,7 +312,7 @@ pub async fn fetch_upload_times(
 /// [`PypiError::NotFound`], any other non-2xx to [`PypiError::UnexpectedStatus`].
 /// Shared by both fetchers so the status handling stays identical.
 async fn get_checked(client: &Client, endpoint: &Endpoint<'_>) -> Result<reqwest::Response> {
-    let url = endpoint.url();
+    let url = endpoint.url()?;
     let mut request = client.get(url.clone());
     if let Some(accept) = endpoint.accept() {
         request = request.header(reqwest::header::ACCEPT, accept);
@@ -316,14 +353,19 @@ fn is_yanked(yanked: Option<&serde_json::Value>) -> bool {
     yanked.is_some_and(|v| !v.is_null() && v.as_bool() != Some(false))
 }
 
-fn parse_pep691_json(body: &str) -> Result<SimpleIndex> {
+fn resolve_href(base: &Url, href: &str) -> String {
+    base.join(href)
+        .map_or_else(|_| href.to_string(), |resolved| resolved.to_string())
+}
+
+fn parse_pep691_json(body: &str, base: &Url) -> Result<SimpleIndex> {
     let parsed: Pep691Response = serde_json::from_str(body)?;
     let files = parsed
         .files
         .into_iter()
         .map(|f| PackageFile {
             filename: f.filename,
-            url: f.url,
+            url: resolve_href(base, &f.url),
             requires_python: f.requires_python,
             yanked: is_yanked(f.yanked.as_ref()),
             hashes: f.hashes,
@@ -332,7 +374,7 @@ fn parse_pep691_json(body: &str) -> Result<SimpleIndex> {
     Ok(SimpleIndex { files })
 }
 
-fn parse_html_simple_index(body: &str) -> SimpleIndex {
+fn parse_html_simple_index(body: &str, base: &Url) -> SimpleIndex {
     let document = Html::parse_document(body);
     let selector = Selector::parse("a").expect("valid CSS selector");
 
@@ -340,7 +382,7 @@ fn parse_html_simple_index(body: &str) -> SimpleIndex {
         .select(&selector)
         .filter_map(|element| {
             let href = element.value().attr("href")?;
-            let url = href.to_string();
+            let url = resolve_href(base, href);
             let path_without_fragment = href.split('#').next().unwrap_or(href);
             let filename = path_without_fragment
                 .split('/')
@@ -391,6 +433,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn normalize_package_name_pep503_cases() {
+        let cases = [
+            ("Flask_Foo", "flask-foo"),
+            ("flask-foo", "flask-foo"),
+            ("Flask.Foo", "flask-foo"),
+            ("flask--__..foo", "flask-foo"),
+            ("Requests", "requests"),
+            ("_leading", "-leading"),
+            ("trailing_", "trailing-"),
+            ("", ""),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(
+                normalize_package_name(input),
+                expected,
+                "normalizing {input:?}"
+            );
+        }
+    }
+
+    #[test]
     fn version_from_filename_cases() {
         let cases = [
             ("requests-2.32.0-py3-none-any.whl", Some("2.32.0")),
@@ -426,34 +489,61 @@ mod tests {
 <a href="/packages/old-1.0.0.tar.gz">old-1.0.0.tar.gz</a>
 </body></html>"#;
 
+        let base = Url::parse("https://pypi.org/simple/requests/").unwrap();
         let expected = vec![
             PackageFile {
                 filename: "requests-2.31.0.tar.gz".to_string(),
-                url: "/packages/requests-2.31.0.tar.gz#sha256=abc123".to_string(),
+                url: "https://pypi.org/packages/requests-2.31.0.tar.gz#sha256=abc123".to_string(),
                 requires_python: Some(">=3.7".to_string()),
                 yanked: false,
                 hashes: HashMap::from([("sha256".to_string(), "abc123".to_string())]),
             },
             PackageFile {
                 filename: "bad-1.0.0.tar.gz".to_string(),
-                url: "/packages/bad-1.0.0.tar.gz".to_string(),
+                url: "https://pypi.org/packages/bad-1.0.0.tar.gz".to_string(),
                 requires_python: None,
                 yanked: true,
                 hashes: HashMap::new(),
             },
             PackageFile {
                 filename: "old-1.0.0.tar.gz".to_string(),
-                url: "/packages/old-1.0.0.tar.gz".to_string(),
+                url: "https://pypi.org/packages/old-1.0.0.tar.gz".to_string(),
                 requires_python: None,
                 yanked: false,
                 hashes: HashMap::new(),
             },
         ];
-        assert_eq!(parse_html_simple_index(html).files, expected);
+        assert_eq!(parse_html_simple_index(html, &base).files, expected);
 
-        assert!(parse_html_simple_index("<html><body></body></html>")
+        assert!(parse_html_simple_index("<html><body></body></html>", &base)
             .files
             .is_empty());
+    }
+
+    #[test]
+    fn resolve_href_relative_and_absolute() {
+        let base = Url::parse("https://pypi.org/simple/requests/").unwrap();
+        let html = r#"<!DOCTYPE html><html><body>
+<a href="../../packages/requests-1.0.tar.gz#sha256=deadbeef">requests-1.0.tar.gz</a>
+<a href="https://cdn.example.com/requests-2.0.tar.gz#sha256=cafe">requests-2.0.tar.gz</a>
+</body></html>"#;
+
+        let files = parse_html_simple_index(html, &base).files;
+        assert_eq!(
+            files[0].url,
+            "https://pypi.org/packages/requests-1.0.tar.gz#sha256=deadbeef"
+        );
+        assert_eq!(files[0].hashes["sha256"], "deadbeef");
+        assert_eq!(
+            files[1].url,
+            "https://cdn.example.com/requests-2.0.tar.gz#sha256=cafe"
+        );
+    }
+
+    #[test]
+    fn resolve_href_returns_original_on_unjoinable() {
+        let base = Url::parse("https://pypi.org/simple/requests/").unwrap();
+        assert_eq!(resolve_href(&base, "http://[bad"), "http://[bad");
     }
 
     #[test]
@@ -507,12 +597,26 @@ mod tests {
                 hashes: HashMap::new(),
             },
         ];
-        assert_eq!(parse_pep691_json(json).unwrap().files, expected);
+        let base = Url::parse("https://pypi.org/simple/requests/").unwrap();
+        assert_eq!(parse_pep691_json(json, &base).unwrap().files, expected);
 
-        let err = parse_pep691_json("{not valid json").unwrap_err();
+        let err = parse_pep691_json("{not valid json", &base).unwrap_err();
         assert!(err
             .to_string()
             .starts_with("Failed to parse JSON response:"));
+    }
+
+    #[test]
+    fn parse_pep691_json_resolves_relative_url() {
+        let json = r#"{"files": [
+    {"filename": "requests-3.0.tar.gz", "url": "../../packages/requests-3.0.tar.gz", "hashes": {}}
+]}"#;
+        let base = Url::parse("https://pypi.org/simple/requests/").unwrap();
+        let files = parse_pep691_json(json, &base).unwrap().files;
+        assert_eq!(
+            files[0].url,
+            "https://pypi.org/packages/requests-3.0.tar.gz"
+        );
     }
 
     #[test]
@@ -522,6 +626,26 @@ mod tests {
 
         let err = parse_upload_time("not-a-date").unwrap_err();
         assert!(err.to_string().starts_with("Failed to parse date-time"));
+    }
+
+    #[test]
+    fn url_ok_for_valid_base() {
+        let endpoint = Endpoint::ReleaseInfo {
+            target: upstream("https://pypi.org", "requests"),
+        };
+        let url = endpoint.url().unwrap();
+        assert_eq!(url.as_str(), "https://pypi.org/pypi/requests/json");
+    }
+
+    #[test]
+    fn url_rejects_base_without_scheme() {
+        let endpoint = Endpoint::SimpleIndex {
+            target: upstream("", "requests"),
+            accept_json: false,
+        };
+        let err = endpoint.url().unwrap_err();
+        assert!(matches!(err, PypiError::InvalidUpstreamUrl { .. }));
+        assert!(err.to_string().starts_with("Invalid upstream URL"));
     }
 
     /// Build an [`UpstreamRef`] for a test, borrowing the mock server URL.

@@ -92,9 +92,10 @@ impl task::Task for Approve {
     }
 
     async fn run(&self, app_context: &AppContext, vars: &task::Vars) -> Result<()> {
-        let package = vars
+        let raw_package = vars
             .cli_arg("package")
             .map_err(|_| Error::Message("missing required argument: package".to_string()))?;
+        let package = crate::pypi::normalize_package_name(raw_package);
         let version = vars
             .cli_arg("version")
             .map_err(|_| Error::Message("missing required argument: version".to_string()))?;
@@ -106,7 +107,7 @@ impl task::Task for Approve {
         let db = &app_context.db;
 
         let approval = crate::models::package_approvals::NewApproval {
-            package,
+            package: &package,
             version,
             approved_by: by,
             note: note.map(String::as_str),
@@ -348,6 +349,36 @@ mod tests {
                 "expected error for missing '{missing}' arg"
             );
         }
+    }
+
+    /// The task normalizes the package name (PEP 503) before persisting, so a
+    /// non-canonical spelling like `Flask_Foo` is stored — and queryable — under
+    /// the canonical `flask-foo` key that the proxy filter also uses.
+    #[tokio::test]
+    #[serial]
+    async fn test_run_normalizes_package_name() {
+        let boot: BootResult = boot_test::<App>().await.expect("boot failed");
+        let ctx = &boot.app_context;
+
+        let vars = task::Vars::from_cli_args(vec![
+            ("package".to_string(), "Flask_Foo".to_string()),
+            ("version".to_string(), "1.0.0".to_string()),
+            ("by".to_string(), "alice".to_string()),
+        ]);
+        Approve.run(ctx, &vars).await.expect("task failed");
+
+        assert!(
+            already_approved(&ctx.db, "flask-foo", "1.0.0")
+                .await
+                .expect("query failed"),
+            "approval must be stored under the normalized package key"
+        );
+        assert!(
+            !already_approved(&ctx.db, "Flask_Foo", "1.0.0")
+                .await
+                .expect("query failed"),
+            "the raw, non-normalized spelling must not be stored verbatim"
+        );
     }
 
     /// `task()` returns correct metadata.

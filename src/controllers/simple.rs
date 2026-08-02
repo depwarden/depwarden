@@ -29,12 +29,15 @@ pub struct HttpClient(pub reqwest::Client);
 
 /// Proxy the `PyPI` root simple index to the caller without filtering.
 ///
-/// The response body and `Content-Type` are forwarded verbatim from upstream.
+/// The response body is streamed and the `Content-Type` is forwarded verbatim
+/// from upstream, so bytes reach the caller as they arrive rather than being
+/// buffered in full.
 ///
 /// # Errors
 ///
-/// Returns a `loco_rs::Error::Message` if the upstream request fails to send
-/// or the response body cannot be read.
+/// Returns a `loco_rs::Error::Message` if the upstream request fails to send.
+/// A failure while reading the response body surfaces mid-stream to the caller
+/// rather than as an error from this handler.
 pub async fn root_index(
     State(ctx): State<AppContext>,
     SharedStore(config): SharedStore<ProxyConfig>,
@@ -56,10 +59,7 @@ pub async fn root_index(
         .unwrap_or_else(|| header::HeaderValue::from_static("text/html; charset=utf-8"));
 
     let status = upstream.status();
-    let body = upstream
-        .bytes()
-        .await
-        .map_err(|e| loco_rs::Error::Message(format!("upstream read failed: {e}")))?;
+    let body = axum::body::Body::from_stream(upstream.bytes_stream());
 
     let mut headers = HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, content_type);
@@ -100,9 +100,11 @@ pub async fn package_index(
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.contains("application/vnd.pypi.simple.v1+json"));
 
+    let normalized_package = crate::pypi::normalize_package_name(&package);
+
     let target = UpstreamRef {
         base_url: &config.upstream_url,
-        package: &package,
+        package: &normalized_package,
     };
     let index = match fetch_simple_index(&http.0, &target, accept_json).await {
         Ok(idx) => idx,
@@ -117,7 +119,7 @@ pub async fn package_index(
             db: &ctx.db,
             pypi_client: &http.0,
             config: &config,
-            package: &package,
+            package: &normalized_package,
         },
         index,
     )
@@ -129,9 +131,9 @@ pub async fn package_index(
     }
 
     if accept_json {
-        Ok(render_json(&package, &filtered.files).into_response())
+        Ok(render_json(&normalized_package, &filtered.files).into_response())
     } else {
-        Ok(render_html(&package, &filtered.files).into_response())
+        Ok(render_html(&normalized_package, &filtered.files).into_response())
     }
 }
 
@@ -548,6 +550,40 @@ mod tests {
         }
     }
 
+    /// A non-canonical package spelling in the request path (`Flask_Foo`) is
+    /// normalized (PEP 503) before anything downstream sees it: the upstream is
+    /// fetched at the canonical `/simple/flask-foo/` path and the rendered index
+    /// names the package `flask-foo`, identically to requesting `flask-foo`
+    /// directly.
+    #[tokio::test]
+    #[serial]
+    async fn test_get_simple_package_normalizes_name() {
+        let files = [(
+            "flask-foo-1.0.0.tar.gz",
+            "/packages/flask-foo-1.0.0.tar.gz#sha256=old",
+        )];
+
+        for request_name in ["Flask_Foo", "flask-foo"] {
+            let mut upstream = mockito::Server::new_async().await;
+            let index_mock = mock_html_index(&mut upstream, "flask-foo", &files).await;
+            let json_mock = mock_upload_json(&mut upstream, "flask-foo", &[("1.0.0", 10)]).await;
+
+            let boot = boot_test::<App>().await.expect("boot failed");
+            let server = build_server(&boot, 7, upstream.url());
+            let resp: TestResponse = server.get(&format!("/simple/{request_name}/")).await;
+
+            index_mock.assert_async().await;
+            json_mock.assert_async().await;
+
+            assert_eq!(resp.status_code(), StatusCode::OK, "request {request_name}");
+            let body = resp.text();
+            assert!(
+                body.contains("<title>Links for flask-foo</title>"),
+                "index must be rendered under the normalized name for {request_name}: {body}"
+            );
+        }
+    }
+
     /// GET /simple/ proxies the upstream root index verbatim.
     #[tokio::test]
     #[serial]
@@ -690,14 +726,19 @@ mod tests {
     }
 
     /// When the upstream closes the connection before sending the full body,
-    /// `bytes()` fails and the handler returns an error (exercising line 81).
+    /// the handler has already returned a `200 OK` response whose body streams
+    /// from upstream, so the truncation surfaces mid-stream while the body is
+    /// collected rather than as a `500` from the handler.
     ///
     /// We spin up a raw TCP listener that sends valid HTTP headers advertising
-    /// a 1000-byte body but then immediately closes the socket so `bytes()`
-    /// sees a truncated stream.
+    /// a 1000-byte body but then sends only a partial body and closes the
+    /// socket. We call `root_index` directly so we can observe the streamed
+    /// body erroring partway through instead of the HTTP test client panicking
+    /// on the incomplete response.
     #[tokio::test]
     #[serial]
     async fn root_index_truncated_body_returns_error() {
+        use axum::body::to_bytes;
         use tokio::io::AsyncWriteExt as _;
         use tokio::net::TcpListener;
 
@@ -707,24 +748,32 @@ mod tests {
         tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
             let _ = stream
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n")
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\npartial")
                 .await;
         });
 
         let boot = boot_test::<App>().await.expect("boot failed");
-        let ctx = &boot.app_context;
-        ctx.shared_store.insert(ProxyConfig {
+        let config = ProxyConfig {
             delay_days: 7,
             upstream_url: format!("http://{addr}"),
-        });
-        ctx.shared_store.insert(HttpClient(
-            reqwest::Client::builder().no_proxy().build().unwrap(),
-        ));
+        };
+        let http = HttpClient(reqwest::Client::builder().no_proxy().build().unwrap());
 
-        let server = TestServer::new(boot.router.clone().unwrap()).unwrap();
-        let resp = server.get("/simple/").await;
+        let response = root_index(
+            axum::extract::State(boot.app_context.clone()),
+            SharedStore(config),
+            SharedStore(http),
+        )
+        .await
+        .expect("handler must stream a 200 response before the body fails");
 
-        assert_eq!(resp.status_code(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let collected = to_bytes(response.into_body(), usize::MAX).await;
+        assert!(
+            collected.is_err(),
+            "truncated upstream body must error mid-stream"
+        );
     }
 
     /// When the database has no schema, `filter_index` returns a

@@ -1,4 +1,4 @@
-# AGENTS.md
+# Agentic Guidance
 
 This file provides guidance to AI agents when working with code in this repository.
 
@@ -10,7 +10,6 @@ This file provides guidance to AI agents when working with code in this reposito
   items may carry `///` doc comments (documenting the API is fine), and public functions must document
   `# Errors` (when returning `Result`) and `# Panics` (when they can panic). (Config files like
   `Cargo.toml` and the `justfile` may carry explanatory comments.)
-- **Never commit or push without explicit command** — each action requires a separate, explicit request.
 
 ## What this is
 
@@ -20,6 +19,15 @@ window** (or are manually approved). Clients point `pip`/`uv` at the proxy with 
 quarantined versions are simply invisible (stripped from the index, 404 if none remain). Built on
 **Loco.rs** (Axum + SeaORM). See `README.md` for the product overview, usage, and roadmap (v2 npm,
 v3 AI analysis).
+
+## Build environment
+
+Rust is installed via **Homebrew rustup**: only `rustup` is on `PATH` (`/opt/homebrew/bin`); the
+`cargo`/`rustc`/`rustfmt`/`cargo-clippy` proxies live in the keg bin `/opt/homebrew/opt/rustup/bin`.
+The `PATH` export lives in `~/.zshenv`. If a bare `cargo` command fails to resolve, prepend it for the
+one command: `export PATH="/opt/homebrew/opt/rustup/bin:$PATH"`. (A stale session inherits its `PATH`
+from the launching shell's snapshot — refresh the *launching* shell with `exec zsh`, not Claude
+Code; never hand-edit `~/.claude/shell-snapshots/`.)
 
 ## Commands
 
@@ -67,6 +75,11 @@ invoked** — business logic must be indistinguishable whether reached over HTTP
 - **Model layer** — dumb: ORM entities + thin query helpers, validation/constraints only.
   `src/models/_entities/` is SeaORM-generated — don't hand-edit.
 
+The empty Loco stub modules (`src/{data,mailers,views,workers,initializers}/mod.rs`, declared in
+`src/lib.rs`) and the unused `mailer:` / `auth:` (JWT) config blocks are **retained on purpose** —
+reserved for planned user accounts, password-reset email, and a web UI for managing approvals. They
+look like SaaS-starter cruft; do not propose deleting them.
+
 The core is the **approval filter** (`src/filter.rs`), not generic proxying: a version is served iff an
 exact `(package, version)` manual approval exists **or** `uploaded_at + delay_days <= now` (no
 package-wide approval). Safe defaults: unknown upload times are lazily fetched from upstream and cached;
@@ -78,6 +91,21 @@ still serve); files with unparseable versions pass through.
 Loco YAML per env (`config/{development,test,production}.yaml`); proxy settings under `settings.proxy`
 (`delay_days`, `upstream_url`), overridable via `LOCO_` env vars. **Test uses `delay_days: 0`** — every
 version serves immediately unless a test overrides it.
+
+## Release builds
+
+`just dist-all` cross-builds **7 statically linked** release binaries into `./dist/` (each a
+`.tar.gz`/`.zip` of binary + LICENSE + README + tracked `config/*.yaml`, plus a `.sha256`). Recipes:
+`dist-macos`, `dist-linux`, `dist-windows`, `dist-all`, `dist-clean`. Local tooling only — **no CI
+release workflow** by design.
+
+- macOS `aarch64`/`x86_64` — native `cargo build`.
+- Linux `x86_64`/`aarch64-musl` + `armv7`/`arm-musleabihf` (all Raspberry Pi) — via `cargo-zigbuild`.
+- Windows `x86_64-pc-windows-gnu` (**GNU ABI, not MSVC** — MSVC needs an LLVM install that can't land
+  here) — via `cargo-zigbuild`.
+
+`cargo-zigbuild` needs `zig` on `PATH` (installed via `brew install zig`). Stripping is
+`[profile.release] strip = "symbols"`.
 
 ## Conventions
 
@@ -104,6 +132,10 @@ version serves immediately unless a test overrides it.
   transitive version clashes forced by loco-rs, unresolvable from our manifest and unsuppressable
   without the banned `clippy.toml`. Need axum's handler-error diagnostics? Add
   `#[debug_handler]` to the one handler *temporarily* while debugging, then remove it — don't commit it.
+- **Need a system package? Ask — don't work around it.** When a task needs a Homebrew (or other
+  system) package, or a `brew install` fails, stop and tell the user; let them run the install. Do
+  not substitute an ad-hoc binary from elsewhere (pip, curl'd tarballs). Offer such a shortcut only
+  as an explicitly-flagged opt-in, never as the default.
 - **DB-touching tests must be `#[serial]`** (from `serial_test`) — they share one SQLite file with
   `dangerously_truncate`, so parallel runs corrupt each other. Bootstrap with `boot_test::<App>()`; for
   HTTP handler tests use `axum_test::TestServer` over `boot.router`.

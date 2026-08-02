@@ -55,14 +55,15 @@ impl task::Task for Revoke {
     }
 
     async fn run(&self, app_context: &AppContext, vars: &task::Vars) -> Result<()> {
-        let package = vars
+        let raw_package = vars
             .cli_arg("package")
             .map_err(|_| Error::Message("missing required argument: package".to_string()))?;
+        let package = crate::pypi::normalize_package_name(raw_package);
         let version = vars.cli_arg("version").ok();
 
         let db = &app_context.db;
 
-        let deleted = delete_approval(db, package, version.map(String::as_str))
+        let deleted = delete_approval(db, &package, version.map(String::as_str))
             .await
             .map_err(|e| Error::Message(format!("db error during revoke: {e}")))?;
 
