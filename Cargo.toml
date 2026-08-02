@@ -3,7 +3,7 @@ name = "depwarden"
 version = "0.1.0"
 edition = "2021"
 publish = false
-default-run = "depwarden-cli"
+default-run = "depwarden"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -33,7 +33,7 @@ dead_code = "deny"
 unsafe_code = "forbid"
 
 [[bin]]
-name = "depwarden-cli"
+name = "depwarden"
 path = "src/bin/main.rs"
 required-features = []
 

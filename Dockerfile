@@ -43,7 +43,7 @@ COPY migration/src ./migration/src
 RUN cargo build --release --locked
 
 # Strip debug symbols to minimise the binary size.
-RUN strip target/release/depwarden-cli
+RUN strip target/release/depwarden
 
 # ── Stage 2: runtime ──────────────────────────────────────────────────────────
 FROM alpine:3.21
@@ -58,8 +58,8 @@ RUN mkdir -p /app/data /app/config && \
 WORKDIR /app
 
 COPY --chown=proxy:proxy --from=builder \
-     /build/target/release/depwarden-cli \
-     /app/depwarden-cli
+     /build/target/release/depwarden \
+     /app/depwarden
 
 ENV RUST_LOG=info
 
@@ -68,5 +68,5 @@ USER proxy
 # Production port (matches config/production.yaml default).
 EXPOSE 5150
 
-ENTRYPOINT ["/app/depwarden-cli"]
+ENTRYPOINT ["/app/depwarden"]
 CMD ["start"]

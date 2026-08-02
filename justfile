@@ -136,6 +136,7 @@ release:
 #     # — cargo-zigbuild auto-finds it via `python3 -m ziglang`, no PATH/shim needed.
 
 DIST_DIR := "dist"
+BIN := "depwarden"
 PKG_VERSION := `grep -m1 '^version' Cargo.toml | cut -d'"' -f2`
 # Silence the cosmetic `linker_messages` lint on the zig cross builds: rustc passes
 # `-Wl,-O1` (its default GNU-flavor link optimization) and zig's lld reports it
@@ -152,27 +153,27 @@ dist-clean:
 
 # macOS: Apple Silicon + Intel (both build natively on an arm Mac)
 dist-macos:
-    cargo build --release --locked --bin depwarden-cli --target aarch64-apple-darwin
-    @just _package aarch64-apple-darwin macos-arm64 tar.gz depwarden-cli
-    cargo build --release --locked --bin depwarden-cli --target x86_64-apple-darwin
-    @just _package x86_64-apple-darwin macos-x86_64 tar.gz depwarden-cli
+    cargo build --release --locked --bin {{BIN}} --target aarch64-apple-darwin
+    @just _package aarch64-apple-darwin macos-arm64 tar.gz {{BIN}}
+    cargo build --release --locked --bin {{BIN}} --target x86_64-apple-darwin
+    @just _package x86_64-apple-darwin macos-x86_64 tar.gz {{BIN}}
 
 # Linux: x86-64 + every Raspberry Pi ARM variant, fully static musl (cargo-zigbuild)
 dist-linux:
-    RUSTFLAGS="${RUSTFLAGS:-} {{ZIG_RUSTFLAGS}}" cargo zigbuild --release --locked --bin depwarden-cli --target x86_64-unknown-linux-musl
-    @just _package x86_64-unknown-linux-musl linux-x86_64 tar.gz depwarden-cli
-    RUSTFLAGS="${RUSTFLAGS:-} {{ZIG_RUSTFLAGS}}" cargo zigbuild --release --locked --bin depwarden-cli --target aarch64-unknown-linux-musl
-    @just _package aarch64-unknown-linux-musl linux-arm64 tar.gz depwarden-cli
-    RUSTFLAGS="${RUSTFLAGS:-} {{ZIG_RUSTFLAGS}}" cargo zigbuild --release --locked --bin depwarden-cli --target armv7-unknown-linux-musleabihf
-    @just _package armv7-unknown-linux-musleabihf linux-armv7 tar.gz depwarden-cli
-    RUSTFLAGS="${RUSTFLAGS:-} {{ZIG_RUSTFLAGS}}" cargo zigbuild --release --locked --bin depwarden-cli --target arm-unknown-linux-musleabihf
-    @just _package arm-unknown-linux-musleabihf linux-armv6 tar.gz depwarden-cli
+    RUSTFLAGS="${RUSTFLAGS:-} {{ZIG_RUSTFLAGS}}" cargo zigbuild --release --locked --bin {{BIN}} --target x86_64-unknown-linux-musl
+    @just _package x86_64-unknown-linux-musl linux-x86_64 tar.gz {{BIN}}
+    RUSTFLAGS="${RUSTFLAGS:-} {{ZIG_RUSTFLAGS}}" cargo zigbuild --release --locked --bin {{BIN}} --target aarch64-unknown-linux-musl
+    @just _package aarch64-unknown-linux-musl linux-arm64 tar.gz {{BIN}}
+    RUSTFLAGS="${RUSTFLAGS:-} {{ZIG_RUSTFLAGS}}" cargo zigbuild --release --locked --bin {{BIN}} --target armv7-unknown-linux-musleabihf
+    @just _package armv7-unknown-linux-musleabihf linux-armv7 tar.gz {{BIN}}
+    RUSTFLAGS="${RUSTFLAGS:-} {{ZIG_RUSTFLAGS}}" cargo zigbuild --release --locked --bin {{BIN}} --target arm-unknown-linux-musleabihf
+    @just _package arm-unknown-linux-musleabihf linux-armv6 tar.gz {{BIN}}
 
 # Windows x86-64 (GNU ABI) via cargo-zigbuild. Self-contained .exe — depends only on
 # Windows OS DLLs + the Win10+ UCRT; no MinGW runtime or VC++ redist. Not runnable on macOS.
 dist-windows:
-    RUSTFLAGS="${RUSTFLAGS:-} {{ZIG_RUSTFLAGS}}" cargo zigbuild --release --locked --bin depwarden-cli --target x86_64-pc-windows-gnu
-    @just _package x86_64-pc-windows-gnu windows-x86_64 zip depwarden-cli.exe
+    RUSTFLAGS="${RUSTFLAGS:-} {{ZIG_RUSTFLAGS}}" cargo zigbuild --release --locked --bin {{BIN}} --target x86_64-pc-windows-gnu
+    @just _package x86_64-pc-windows-gnu windows-x86_64 zip {{BIN}}.exe
 
 # Private: stage one target's binary + docs + tracked config into dist/ + write .sha256
 _package TARGET FRIENDLY EXT BIN:

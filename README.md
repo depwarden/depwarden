@@ -124,7 +124,7 @@ After `prek install`, the hooks run automatically on the matching git action:
   static image running as a non-root user on port 5150. `docker-compose.yml` mounts `./config` and a
   `./data` volume for the SQLite database. `LOCO_ENV=production`. Requires `JWT_SECRET` in the
   environment (see below).
-- **Single binary (local):** `cargo build --release` → `./target/release/depwarden-cli start`.
+- **Single binary (local):** `cargo build --release` → `./target/release/depwarden start`.
   In production this also requires `JWT_SECRET` (see below).
 
 ### Production secrets
