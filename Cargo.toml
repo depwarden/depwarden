@@ -17,8 +17,8 @@ loco-rs = { version = "0.16" }
 # keeps the group denials overridable without tripping clippy::lint_groups_priority.
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
-pedantic = { level = "deny", priority = -1 }
 cargo = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
 
 # The sole sanctioned `= "allow"` carve-out (whitelisted in the
 # no-clippy-lint-carveout hook): every duplicate is a transitive version clash
