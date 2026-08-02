@@ -63,45 +63,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn proxy_config_deserializes_full_yaml() {
-        let yaml = r#"
-delay_days: 3
-upstream_url: "https://example.com"
-"#;
-        let cfg: ProxyConfig = serde_yaml_from_str(yaml);
+    fn proxy_config_deserializes_full_config() {
+        let value = serde_json::json!({
+            "delay_days": 3,
+            "upstream_url": "https://example.com"
+        });
+        let cfg: ProxyConfig = serde_json::from_value(value).expect("deserialization failed");
         assert_eq!(cfg.delay_days, 3);
         assert_eq!(cfg.upstream_url, "https://example.com");
     }
 
     #[test]
     fn proxy_config_applies_defaults_when_fields_absent() {
-        let yaml = "{}";
-        let cfg: ProxyConfig = serde_yaml_from_str(yaml);
+        let value = serde_json::json!({});
+        let cfg: ProxyConfig = serde_json::from_value(value).expect("deserialization failed");
         assert_eq!(cfg.delay_days, 7);
         assert_eq!(cfg.upstream_url, "https://pypi.org");
     }
 
     #[test]
     fn proxy_config_applies_default_upstream_when_only_delay_set() {
-        let yaml = "delay_days: 0";
-        let cfg: ProxyConfig = serde_yaml_from_str(yaml);
+        let value = serde_json::json!({ "delay_days": 0 });
+        let cfg: ProxyConfig = serde_json::from_value(value).expect("deserialization failed");
         assert_eq!(cfg.delay_days, 0);
         assert_eq!(cfg.upstream_url, "https://pypi.org");
-    }
-
-    #[test]
-    fn naive_yaml_to_json_integer_branch() {
-        let v = naive_yaml_to_json("delay_days: 3");
-        assert_eq!(v["delay_days"], serde_json::Value::Number(3u64.into()));
-    }
-
-    #[test]
-    fn naive_yaml_to_json_empty_value_branch() {
-        let v = naive_yaml_to_json("upstream_url:");
-        assert_eq!(
-            v["upstream_url"],
-            serde_json::Value::Object(serde_json::Map::new())
-        );
     }
 
     #[test]
@@ -148,45 +133,5 @@ upstream_url: "https://example.com"
         let json: serde_json::Value = serde_json::json!({ "other_key": 42 });
         let s = Settings::from_json(Some(&json)).expect("should not fail");
         assert_eq!(s.proxy, ProxyConfig::default());
-    }
-
-    /// Deserialize a YAML string into T.
-    ///
-    /// In tests we use `serde_json` round-trip to mirror Loco's own behaviour
-    /// (Loco parses YAML into a `serde_json::Value` before storing it on the
-    /// context).  A direct `serde_yaml` parse also works since the types are
-    /// compatible, but using JSON keeps the test path realistic.
-    fn serde_yaml_from_str<T: for<'de> Deserialize<'de>>(s: &str) -> T {
-        let json_value = naive_yaml_to_json(s);
-        serde_json::from_value(json_value).expect("deserialization failed")
-    }
-
-    /// Minimal YAML→JSON converter sufficient for the flat structures used in
-    /// these tests (no nested objects, no arrays, only scalar values).
-    fn naive_yaml_to_json(yaml: &str) -> serde_json::Value {
-        let mut map = serde_json::Map::new();
-        for line in yaml.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
-                continue;
-            }
-            if let Some((key, val)) = trimmed.split_once(':') {
-                map.insert(
-                    key.trim().to_string(),
-                    yaml_scalar_to_json(val.trim().trim_matches('"')),
-                );
-            }
-        }
-        serde_json::Value::Object(map)
-    }
-
-    fn yaml_scalar_to_json(val: &str) -> serde_json::Value {
-        if let Ok(n) = val.parse::<u64>() {
-            serde_json::Value::Number(n.into())
-        } else if val.is_empty() {
-            serde_json::Value::Object(serde_json::Map::new())
-        } else {
-            serde_json::Value::String(val.to_string())
-        }
     }
 }

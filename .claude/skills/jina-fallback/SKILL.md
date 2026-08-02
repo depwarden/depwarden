@@ -12,6 +12,7 @@ Prepend URL with `https://r.jina.ai/` to get clean markdown.
 ## Fetch
 
 ```bash
+mkdir -p .jina-fetched
 curl "https://r.jina.ai/https://example.com/path" -o .jina-fetched/out.md
 ```
 
@@ -20,5 +21,5 @@ curl "https://r.jina.ai/https://example.com/path" -o .jina-fetched/out.md
 ## If It Fails
 
 1. Retry once after a short wait
-2. Fall back to plain `curl` for raw HTML, or `pandoc -f html -t markdown`
-3. Report failure to user
+2. If already-fetched HTML is on disk, convert it locally with `pandoc -f html -t markdown`
+3. Report the failure to the user — do not fetch the URL directly (a plain `curl` bypasses Jina's SSRF protections and can reach loopback/link-local/private-network addresses)

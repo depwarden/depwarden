@@ -39,7 +39,6 @@ pub struct HttpClient(pub reqwest::Client);
 /// A failure while reading the response body surfaces mid-stream to the caller
 /// rather than as an error from this handler.
 pub async fn root_index(
-    State(ctx): State<AppContext>,
     SharedStore(config): SharedStore<ProxyConfig>,
     SharedStore(http): SharedStore<HttpClient>,
 ) -> Result<Response> {
@@ -64,14 +63,7 @@ pub async fn root_index(
     let mut headers = HeaderMap::new();
     headers.insert(header::CONTENT_TYPE, content_type);
 
-    drop(ctx);
-
-    Ok((
-        StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY),
-        headers,
-        body,
-    )
-        .into_response())
+    Ok((status, headers, body).into_response())
 }
 
 /// Serve a filtered package index.
@@ -95,10 +87,7 @@ pub async fn package_index(
     Path(package): Path<String>,
     headers: HeaderMap,
 ) -> Result<Response> {
-    let accept_json = headers
-        .get(header::ACCEPT)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.contains("application/vnd.pypi.simple.v1+json"));
+    let accept_json = accept_prefers_json(&headers);
 
     let normalized_package = crate::pypi::normalize_package_name(&package);
 
@@ -213,6 +202,66 @@ fn render_json<'a>(package: &'a str, files: &'a [PackageFile]) -> impl IntoRespo
         [(header::CONTENT_TYPE, "application/vnd.pypi.simple.v1+json")],
         axum::Json(body),
     )
+}
+
+const JSON_MEDIA_TYPE: (&str, &str) = ("application", "vnd.pypi.simple.v1+json");
+const HTML_MEDIA_TYPES: [(&str, &str); 2] =
+    [("application", "vnd.pypi.simple.v1+html"), ("text", "html")];
+
+struct MediaRange {
+    media_type: String,
+    subtype: String,
+    quality: f64,
+}
+
+fn parse_accept(accept: &str) -> Vec<MediaRange> {
+    accept
+        .split(',')
+        .filter_map(|entry| {
+            let mut parts = entry.split(';');
+            let media = parts.next().unwrap_or("").trim();
+            let (media_type, subtype) = media.split_once('/')?;
+            let quality = parts
+                .filter_map(|p| p.trim().strip_prefix("q=").map(str::trim))
+                .next_back()
+                .map_or(1.0, |v| v.parse().unwrap_or(0.0));
+            Some(MediaRange {
+                media_type: media_type.trim().to_string(),
+                subtype: subtype.trim().to_string(),
+                quality,
+            })
+        })
+        .collect()
+}
+
+fn media_quality(ranges: &[MediaRange], media_type: &str, subtype: &str) -> f64 {
+    ranges
+        .iter()
+        .filter(|r| {
+            (r.media_type == "*" && r.subtype == "*")
+                || (r.media_type == media_type && (r.subtype == "*" || r.subtype == subtype))
+        })
+        .map(|r| r.quality)
+        .fold(0.0, f64::max)
+}
+
+/// Decide whether the `Accept` header prefers `PEP 691` JSON over HTML.
+///
+/// Parses media ranges with q-values and selects JSON only when its effective
+/// quality is positive and strictly greater than the best HTML alternative,
+/// honouring `q=0` exclusions and defaulting to HTML on ties or when no
+/// `Accept` header is present.
+fn accept_prefers_json(headers: &HeaderMap) -> bool {
+    let Some(accept) = headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let ranges = parse_accept(accept);
+    let json_quality = media_quality(&ranges, JSON_MEDIA_TYPE.0, JSON_MEDIA_TYPE.1);
+    let html_quality = HTML_MEDIA_TYPES
+        .iter()
+        .map(|(t, s)| media_quality(&ranges, t, s))
+        .fold(0.0, f64::max);
+    json_quality > 0.0 && json_quality > html_quality
 }
 
 /// Minimal HTML escaping for attribute values and text content.
@@ -615,13 +664,65 @@ mod tests {
         assert!(body.contains("flask"), "root index must list all packages");
     }
 
+    /// GET /simple/ forwards an upstream `503` verbatim rather than collapsing
+    /// it to a `500`.
+    #[tokio::test]
+    #[serial]
+    async fn test_get_simple_root_forwards_upstream_error_status() {
+        let mut upstream = mockito::Server::new_async().await;
+        let mock = upstream
+            .mock("GET", "/simple/")
+            .with_status(503)
+            .with_header("content-type", "text/html; charset=utf-8")
+            .with_body("upstream unavailable")
+            .create_async()
+            .await;
+
+        let boot = boot_test::<App>().await.expect("boot failed");
+        let server = build_server(&boot, 7, upstream.url());
+        let resp: TestResponse = server.get("/simple/").await;
+
+        mock.assert_async().await;
+        assert_eq!(resp.status_code(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    /// `accept_prefers_json` performs q-value media-type negotiation: JSON wins
+    /// only with the strictly highest positive preference; ties, `q=0`, absent
+    /// headers, and unsupported/malformed ranges all fall back to HTML.
+    #[test]
+    fn test_accept_prefers_json_negotiation() {
+        fn accept(value: &str) -> bool {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                header::ACCEPT,
+                axum::http::HeaderValue::from_str(value).unwrap(),
+            );
+            accept_prefers_json(&headers)
+        }
+
+        assert!(accept("application/vnd.pypi.simple.v1+json"));
+        assert!(accept(
+            "application/vnd.pypi.simple.v1+json;q=0.9, text/html;q=0.8"
+        ));
+        assert!(!accept("application/*"));
+        assert!(!accept(
+            "application/vnd.pypi.simple.v1+json;q=0.5, text/html;q=0.5"
+        ));
+        assert!(!accept("application/vnd.pypi.simple.v1+json;q=0, */*"));
+        assert!(!accept("text/html, */*"));
+        assert!(!accept("application/vnd.pypi.simple.v1+html"));
+        assert!(!accept("garbage-without-slash"));
+        assert!(!accept("application/vnd.pypi.simple.v1+json;q=notanumber"));
+        assert!(!accept_prefers_json(&HeaderMap::new()));
+    }
+
     /// Verify that `render_html` escapes special characters in the URL (href),
     /// filename (link text), and data-requires-python attribute, and that
     /// data-yanked and data-requires-python are emitted correctly.
     ///
     /// This is a pure unit test of the render path — no upstream / DB needed.
-    #[test]
-    fn test_render_html_escaping_and_attributes() {
+    #[tokio::test]
+    async fn test_render_html_escaping_and_attributes() {
         use crate::pypi::PackageFile;
         use axum::body::to_bytes;
 
@@ -643,10 +744,7 @@ mod tests {
         ];
 
         let response = render_html("my-pkg", &files).into_response();
-        let body_bytes = tokio::runtime::Runtime::new()
-            .unwrap()
-            .block_on(to_bytes(response.into_body(), usize::MAX))
-            .unwrap();
+        let body_bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let body = std::str::from_utf8(&body_bytes).unwrap();
 
         assert!(
@@ -689,7 +787,8 @@ mod tests {
     }
 
     /// When the upstream host is unreachable the `root_index` handler must
-    /// return a Loco `Error::Message` (exercising the `.map_err` on line 69).
+    /// return a Loco `Error::Message` (exercising the `.map_err` on the
+    /// upstream request send in `root_index`).
     #[tokio::test]
     #[serial]
     async fn root_index_upstream_unreachable_returns_error() {
@@ -702,7 +801,8 @@ mod tests {
     }
 
     /// When the upstream response has no `Content-Type` header the handler
-    /// must fall back to `text/html; charset=utf-8` (exercising line 75).
+    /// must fall back to `text/html; charset=utf-8` (exercising the
+    /// content-type fallback in `root_index`).
     #[tokio::test]
     #[serial]
     async fn root_index_no_content_type_uses_default() {
@@ -754,20 +854,15 @@ mod tests {
                 .await;
         });
 
-        let boot = boot_test::<App>().await.expect("boot failed");
         let config = ProxyConfig {
             delay_days: 7,
             upstream_url: format!("http://{addr}"),
         };
         let http = HttpClient(reqwest::Client::builder().no_proxy().build().unwrap());
 
-        let response = root_index(
-            axum::extract::State(boot.app_context.clone()),
-            SharedStore(config),
-            SharedStore(http),
-        )
-        .await
-        .expect("handler must stream a 200 response before the body fails");
+        let response = root_index(SharedStore(config), SharedStore(http))
+            .await
+            .expect("handler must stream a 200 response before the body fails");
 
         assert_eq!(response.status(), StatusCode::OK);
 
@@ -779,7 +874,8 @@ mod tests {
     }
 
     /// When the database has no schema, `filter_index` returns a
-    /// `FilterError::Database` error, which hits the `.map_err` at line 136.
+    /// `FilterError::Database` error, which hits the `.map_err` on the
+    /// `filter_index` call in `package_index`.
     ///
     /// We call `package_index` directly (bypassing the HTTP layer) so we can
     /// inject a bare in-memory `SQLite` (no schema) into the `AppContext`.

@@ -272,7 +272,7 @@ mod tests {
     }
 
     /// `delete_approval` propagates a DB error (bare `SQLite` with no schema).
-    /// Exercises the `?` error arm on line 42.
+    /// Exercises the `?` error arm on the delete query.
     #[tokio::test]
     async fn test_delete_approval_propagates_db_error() {
         let db = sea_orm::Database::connect("sqlite::memory:")
@@ -285,7 +285,7 @@ mod tests {
         );
     }
 
-    /// `run()` propagates a DB error from `delete_approval` (line 69 `map_err` closure).
+    /// `run()` propagates a DB error from `delete_approval` (the `map_err` closure).
     /// Uses a booted `AppContext` with the DB replaced by a bare schema-less `SQLite`.
     #[tokio::test]
     #[serial]

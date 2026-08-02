@@ -46,7 +46,7 @@ RUN cargo build --release --locked
 RUN strip target/release/depwarden
 
 # ── Stage 2: runtime ──────────────────────────────────────────────────────────
-FROM alpine:3.21
+FROM alpine:3.24.1
 
 # Create a non-root user for the service.
 RUN addgroup -S proxy && adduser -S -G proxy proxy

@@ -27,8 +27,9 @@ pub struct PendingRow {
     pub package: String,
     pub version: String,
     pub uploaded_at: NaiveDateTime,
-    /// Fractional days remaining in the quarantine window (may be negative for
-    /// versions whose window opened after `delay_days` was changed).
+    /// Fractional days remaining in the quarantine window. Always non-negative:
+    /// `pending_versions` only returns rows whose deadline is in the future, so
+    /// the `Duration::to_std()` conversion behind this value never underflows.
     pub days_remaining: f64,
     pub approved: bool,
 }

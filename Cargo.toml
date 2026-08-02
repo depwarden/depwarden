@@ -35,7 +35,6 @@ unsafe_code = "forbid"
 [[bin]]
 name = "depwarden"
 path = "src/bin/main.rs"
-required-features = []
 
 [dependencies]
 async-trait = { version = "0.1" }

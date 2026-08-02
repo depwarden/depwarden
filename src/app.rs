@@ -28,6 +28,10 @@ const UPSTREAM_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// from (and shorter than) the overall request timeout above.
 const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Shortest production `JWT_SECRET` accepted. A value below this is treated as
+/// too weak to sign tokens with, so boot is refused just as for a missing one.
+const MINIMUM_JWT_SECRET_LENGTH: usize = 32;
+
 /// Operator-facing banner shown when a production deployment has no usable
 /// signing secret. Printed via `Display` from `main`, so the failure reads as
 /// actionable guidance rather than a debug stack trace.
@@ -53,14 +57,15 @@ impl App {
     /// Guards a production boot against a missing or placeholder signing secret.
     ///
     /// Returns an error whose message is safe to show operators when the secret
-    /// is absent, blank, or a `changeme…` placeholder. Non-production
-    /// environments always pass, keeping their built-in development defaults.
+    /// is absent, blank, a `changeme…` placeholder, or shorter than
+    /// `MINIMUM_JWT_SECRET_LENGTH`. Non-production environments always pass,
+    /// keeping their built-in development defaults.
     fn check_jwt_secret(environment: &Environment, secret: Option<&str>) -> Result<()> {
         if *environment != Environment::Production {
             return Ok(());
         }
         let secret = secret.unwrap_or_default().trim();
-        if !secret.is_empty() && !secret.starts_with("changeme") {
+        if secret.len() >= MINIMUM_JWT_SECRET_LENGTH && !secret.starts_with("changeme") {
             return Ok(());
         }
         Err(Error::Message(MISSING_JWT_SECRET_MESSAGE.to_string()))
@@ -227,9 +232,11 @@ mod tests {
     /// A production deployment with a strong, non-placeholder secret is accepted.
     #[test]
     fn check_jwt_secret_accepts_real_production_secret() {
-        assert!(
-            App::check_jwt_secret(&Environment::Production, Some("k7Qz-not-a-default")).is_ok()
-        );
+        assert!(App::check_jwt_secret(
+            &Environment::Production,
+            Some("k7Qz-not-a-default-and-long-enough-secret")
+        )
+        .is_ok());
     }
 
     /// Missing, blank, or placeholder secrets abort a production boot.
@@ -238,6 +245,7 @@ mod tests {
         assert!(App::check_jwt_secret(&Environment::Production, None).is_err());
         assert!(App::check_jwt_secret(&Environment::Production, Some("   ")).is_err());
         assert!(App::check_jwt_secret(&Environment::Production, Some("changeme-really")).is_err());
+        assert!(App::check_jwt_secret(&Environment::Production, Some("too-short")).is_err());
     }
 
     /// `after_context` refuses to boot a production context whose JWT secret is

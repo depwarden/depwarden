@@ -13,7 +13,7 @@ export const NoVerify = async () => {
 
       const bypasses =
         /(^|[^A-Za-z0-9_])git\s[^;&|]*--no-verify/.test(stripped) ||
-        /(^|[^A-Za-z0-9_])git\s+commit[^;&|]*\s-[A-Za-z]*n/.test(stripped)
+        /(^|[^A-Za-z0-9_])git\s[^;&|]*commit[^;&|]*\s-[A-Za-z]*n/.test(stripped)
 
       if (bypasses) {
         throw new Error(

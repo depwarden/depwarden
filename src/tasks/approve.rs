@@ -2,7 +2,7 @@
 //!
 //! Usage:
 //! ```text
-//! cargo loco task approve -- --package requests --version 2.32.0 --by alice [--note "verified safe"]
+//! cargo loco task approve package:requests version:2.32.0 by:alice [note:"verified safe"]
 //! ```
 use async_trait::async_trait;
 use loco_rs::{

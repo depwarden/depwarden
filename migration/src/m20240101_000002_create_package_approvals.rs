@@ -1,6 +1,7 @@
-#![allow(elided_lifetimes_in_paths)]
-#![allow(clippy::wildcard_imports)]
-use sea_orm_migration::prelude::*;
+use sea_orm_migration::prelude::{
+    async_trait, sea_orm, ColumnDef, DbErr, DeriveIden, DeriveMigrationName, Expr, Index,
+    MigrationTrait, SchemaManager, Table,
+};
 
 #[derive(DeriveMigrationName)]
 pub struct Migration;
@@ -38,9 +39,6 @@ impl MigrationTrait for Migration {
             )
             .await?;
 
-        // Composite unique index on (package, version). Its leftmost prefix
-        // (package) also serves package-only lookups (find_by_package /
-        // find_approved), so no separate standalone `package` index is needed.
         manager
             .create_index(
                 Index::create()

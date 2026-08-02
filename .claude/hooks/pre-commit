@@ -9,7 +9,7 @@
 #
 # Skip when:
 # - Nothing is staged.
-# - GIT_ALLOW_PROTOCOL is set — the sanctioned path for an explicitly-requested
+# - GIT_ALLOW_PROTOCOL is exactly "1" — the sanctioned path for an explicitly-requested
 #   or scripted/CI commit. (--no-verify is still forbidden by repo policy; see
 #   AGENTS.md.)
 # Otherwise, on a TTY the user types COMMIT to confirm; off a TTY it blocks.
@@ -17,13 +17,13 @@
 set -euo pipefail
 
 # Skip if no staged changes
-if git diff --cached --quiet 2>/dev/null && git diff --quiet 2>/dev/null; then
+if git diff --cached --quiet 2>/dev/null; then
     echo "pre-commit (commit-block): nothing to commit, skipping."
     exit 0
 fi
 
 # Sanctioned escape for an explicitly-requested or scripted/CI commit.
-if [[ -n "${GIT_ALLOW_PROTOCOL:-}" ]]; then
+if [[ "${GIT_ALLOW_PROTOCOL:-}" == "1" ]]; then
     echo "pre-commit (commit-block): GIT_ALLOW_PROTOCOL set, skipping confirmation."
     exit 0
 fi
@@ -40,7 +40,7 @@ echo "=========================================="
 echo "PRE-COMMIT BLOCK"
 echo "=========================================="
 echo ""
-git diff --cached --stat
+git diff --cached
 echo ""
 echo "=========================================="
 echo ""

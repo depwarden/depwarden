@@ -33,7 +33,7 @@ test:
 
 # Run a specific test by name filter
 test-filter FILTER:
-    cargo test {{FILTER}}
+    cargo test -p depwarden {{FILTER}}
 
 # Run clippy (strict)
 lint:
@@ -51,7 +51,8 @@ fmt:
 no-clippy-allow:
     #!/usr/bin/env bash
     set -uo pipefail
-    hits=$(git ls-files '*.rs' | grep -vE '^(src/models/_entities/|migration/)' | xargs grep -nE '#!?\[allow\(clippy::' || true)
+    pat='#!?\[[[:space:]]*(allow|expect|cfg_attr[[:space:]]*\([^)]*[[:space:]]*(allow|expect))[[:space:]]*\([[:space:]]*clippy::'
+    hits=$(git ls-files -z '*.rs' | grep -zvE '^(src/models/_entities/|migration/)' | xargs -0 -r grep -zHnE "$pat" | tr '\0' '\n' || true)
     if [ -n "$hits" ]; then
       echo "$hits" >&2
       echo "error: clippy allow-attributes are forbidden — fix the underlying lint instead of suppressing it." >&2
@@ -194,7 +195,14 @@ _package TARGET FRIENDLY EXT BIN:
       tar -C "{{DIST_DIR}}" -czf "{{DIST_DIR}}/$archive" "$name"
     fi
     rm -rf "$stage"
-    ( cd "{{DIST_DIR}}" && shasum -a 256 "$archive" > "$archive.sha256" )
+    if command -v sha256sum >/dev/null 2>&1; then
+      ( cd "{{DIST_DIR}}" && sha256sum "$archive" > "$archive.sha256" )
+    elif command -v shasum >/dev/null 2>&1; then
+      ( cd "{{DIST_DIR}}" && shasum -a 256 "$archive" > "$archive.sha256" )
+    else
+      echo "error: neither sha256sum nor shasum found — cannot write $archive.sha256" >&2
+      exit 1
+    fi
     echo "→ {{DIST_DIR}}/$archive"
 
 # ── Database ───────────────────────────────────────────────────────────────────

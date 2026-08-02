@@ -63,8 +63,10 @@ version approval for a package; it does not grant any new approval.
 
 ## Configuration
 
-Loco YAML config per environment lives in `config/{development,test,production}.yaml`. Proxy settings
-are under the `settings.proxy` block:
+Loco YAML config per environment lives in `config/{development,test,production}.yaml`. Note that
+`config/production.yaml` is git-ignored and is **not** part of a fresh clone — operators must create
+it before configuring production (the `development` and `test` configs are tracked and present). Proxy
+settings are under the `settings.proxy` block:
 
 ```yaml
 settings:

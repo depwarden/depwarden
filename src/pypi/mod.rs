@@ -1,8 +1,8 @@
-/// `PyPI` upstream HTTP client.
-///
-/// Provides:
-/// - [`fetch_simple_index`] – fetches `/simple/{package}/` (HTML or PEP 691 JSON)
-/// - [`fetch_upload_times`] – fetches `/pypi/{package}/json` and returns version→upload-time map
+//! `PyPI` upstream HTTP client.
+//!
+//! Provides:
+//! - [`fetch_simple_index`] – fetches `/simple/{package}/` (HTML or PEP 691 JSON)
+//! - [`fetch_upload_times`] – fetches `/pypi/{package}/json` and returns version→upload-time map
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
@@ -53,9 +53,7 @@ pub enum PypiError {
 pub type Result<T> = std::result::Result<T, PypiError>;
 
 /// A reference to one package on an upstream registry: the registry base URL
-/// plus the (not-yet-encoded) package name. Groups the two values that every
-/// upstream request needs so they travel together as one domain value instead
-/// of as a pair of loose, interchangeable strings.
+/// plus the (not-yet-encoded) package name.
 #[derive(Debug, Clone, Copy)]
 pub struct UpstreamRef<'a> {
     pub base_url: &'a str,
@@ -88,11 +86,7 @@ pub fn normalize_package_name(name: &str) -> String {
 
 /// One concrete upstream endpoint for a package: which path family to hit
 /// (`/simple/{package}/` vs `/pypi/{package}/json`) bundled with the
-/// [`UpstreamRef`] it targets. Replaces the former stringly-typed
-/// `prefix`/`suffix` URL parts and the loose `url`/`package` pair that the
-/// request helper used to take — the endpoint now *is* the request target, so
-/// it can derive its own URL and `Accept` header without any of those escaping
-/// as free string arguments.
+/// [`UpstreamRef`] it targets. Derives its own URL and `Accept` header.
 #[derive(Debug, Clone, Copy)]
 enum Endpoint<'a> {
     /// The PEP 503 / PEP 691 simple index. `accept_json` selects the JSON
@@ -750,6 +744,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fetch_simple_index_missing_content_type_uses_html_fallback() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = stub_get(
+            &mut server,
+            &Stub {
+                path: "/simple/requests/",
+                accept: Some(expected_accept(false)),
+                status: 200,
+                body: HTML_ONE_FILE,
+                ..Stub::default()
+            },
+        )
+        .await;
+
+        let client = Client::new();
+        let index = fetch_simple_index(&client, &upstream(&server.url(), "requests"), false)
+            .await
+            .unwrap();
+
+        mock.assert_async().await;
+        assert_eq!(index.files.len(), 1);
+        assert_eq!(index.files[0].filename, "requests-2.32.0.tar.gz");
+    }
+
+    #[tokio::test]
     async fn fetch_simple_index_error_statuses() {
         let cases = [
             (404, "Package not found (404):"),
@@ -976,7 +995,10 @@ mod tests {
             let port = truncated_http_server_read_request(TRUNCATED_RESPONSE);
             format!("http://127.0.0.1:{port}")
         };
-        let client = Client::new();
+        let client = Client::builder()
+            .no_proxy()
+            .build()
+            .expect("client build failed");
 
         assert_all_http_errors([refused(), truncated()], |url| {
             let client = &client;

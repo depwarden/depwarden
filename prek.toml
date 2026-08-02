@@ -137,6 +137,7 @@ hooks = [
     entry = "just test",
     language = "system",
     pass_filenames = false,
+    stages = ["pre-push"],
     types = ["rust"],
     verbose = true
   },

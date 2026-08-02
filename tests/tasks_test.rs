@@ -158,7 +158,7 @@ async fn integration_revoke_no_op_when_nothing_to_revoke() {
 
 #[tokio::test]
 #[serial]
-async fn integration_list_pending_empty_when_delay_zero() {
+async fn integration_list_pending_run_succeeds_with_config_delay() {
     let ctx = helpers::app_context().await;
 
     let vars = cli_vars(&[]);
@@ -185,7 +185,7 @@ async fn integration_list_pending_pending_versions_helper() {
 
 #[tokio::test]
 #[serial]
-async fn integration_list_pending_delete_approvals_helper() {
+async fn integration_delete_approval_removes_revoked_row() {
     let ctx = helpers::app_context().await;
 
     seed_approval(&ctx, "del-pkg", "1.0.0").await;
