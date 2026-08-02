@@ -113,9 +113,11 @@ no-banned-files:
 # Fail if any given .rs file scores below CodeScene Code Health 10.0 (9+ is not
 # "good enough" — see CLAUDE.md §Code Health). Staged files are passed by the
 # prek hook; with no args, scans all tracked .rs. Non-scorable files (stubs that
-# score null) are skipped. Missing `cs`, a failed/unparseable `cs review`, or a
-# missing "score" key all warn and skip that file (CI's hosted CodeScene check
-# is the backstop there); only an actual numeric score below 10.0 fails closed.
+# score null) are skipped. Missing `cs` warns and skips the whole gate (dev
+# machines without the CLI; CI's hosted CodeScene check is the backstop there).
+# Once `cs` is present, it is trusted: a failed/unparseable `cs review` or a
+# missing "score" key fails closed (a flaky/broken `cs` must not silently
+# disable a gate it's able to run), same as an actual score below 10.0.
 health *FILES:
     #!/usr/bin/env bash
     set -uo pipefail
@@ -138,11 +140,13 @@ health *FILES:
       case "$f" in src/models/_entities/*|migration/*) continue;; esac
       [ -f "$f" ] || continue
       if ! raw=$("$cs" review --output-format json "$f" 2>/dev/null); then
-        echo "warning: 'cs review' failed for $f — skipping Code Health check for this file (hosted CI check still applies)." >&2
+        echo "error: 'cs review' failed for $f (failing closed — cs is present but errored)." >&2
+        fail=1
         continue
       fi
       if ! score=$(printf '%s' "$raw" | python3 -c 'import sys, json; d = json.load(sys.stdin); sys.exit("missing score key") if "score" not in d else print("null" if d["score"] is None else d["score"])' 2>/dev/null); then
-        echo "warning: could not parse 'cs review' output for $f — skipping Code Health check for this file (hosted CI check still applies)." >&2
+        echo "error: could not parse 'cs review' output for $f (failing closed — cs is present but returned unexpected output)." >&2
+        fail=1
         continue
       fi
       [ "$score" = "null" ] && continue
@@ -152,7 +156,7 @@ health *FILES:
       fi
     done
     if [ "$fail" = "1" ]; then
-      echo "error: Code Health below 10.0 — refactor the regression rather than declaring done (CLAUDE.md §Code Health)." >&2
+      echo "error: Code Health gate failed — see above (CLAUDE.md §Code Health: 9+ is not \"good enough\")." >&2
       exit 1
     fi
 

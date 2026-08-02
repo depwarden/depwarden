@@ -8,7 +8,10 @@
 # for. It is deliberately NOT an impassable wall.
 #
 # Skip when:
-# - Nothing is staged.
+# - Something is staged AND the working tree is otherwise clean too — i.e. this
+#   really is a no-op re-run, not a possible `git commit --allow-empty` (git
+#   gives hooks no reliable signal to distinguish the two, so treat any
+#   clean-staged-index commit attempt as needing confirmation).
 # - GIT_ALLOW_PROTOCOL is exactly "1" — the sanctioned path for an explicitly-requested
 #   or scripted/CI commit. (--no-verify is still forbidden by repo policy; see
 #   AGENTS.md.)
@@ -16,10 +19,12 @@
 
 set -euo pipefail
 
-# Skip if no staged changes, unless this is a `git commit --allow-empty` (which
-# would otherwise let an off-TTY empty commit slip past confirmation entirely).
-parent_cmd="$(ps -o args= -p "$PPID" 2>/dev/null || true)"
-if [[ "$parent_cmd" != *--allow-empty* ]] && git diff --cached --quiet 2>/dev/null; then
+# Skip only on a genuine no-op: nothing staged AND nothing unstaged either.
+# A clean staged index with a dirty working tree is NOT skipped here, since
+# that state is indistinguishable from `git commit --allow-empty` with only
+# unstaged edits present — falling through to the confirmation/GIT_ALLOW_PROTOCOL
+# guard below is the safe default.
+if git diff --cached --quiet 2>/dev/null && git diff --quiet 2>/dev/null; then
     echo "pre-commit (commit-block): nothing to commit, skipping."
     exit 0
 fi
