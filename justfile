@@ -112,19 +112,23 @@ no-banned-files:
 
 # Fail if any given .rs file scores below CodeScene Code Health 10.0 (9+ is not
 # "good enough" — see CLAUDE.md §Code Health). Staged files are passed by the
-# prek hook; with no args, scans all tracked .rs. Non-scorable files (stubs that
-# score null) are skipped. Missing `cs` warns and skips the whole gate (dev
-# machines without the CLI; CI's hosted CodeScene check is the backstop there).
-# Once `cs` is present, it is trusted: a failed/unparseable `cs review` or a
-# missing "score" key fails closed (a flaky/broken `cs` must not silently
-# disable a gate it's able to run), same as an actual score below 10.0.
+# prek hook; with no args, scans all tracked .rs. Non-scorable files (stubs
+# that score null) are skipped. Required locally: the `cs` CLI must be present
+# and healthy, or this fails closed — a dev machine without `cs` doesn't get a
+# free pass (ask the user to install it; see CLAUDE.md "ask before installing
+# tools"). Skipped entirely in CI (detected via $CI, set by GitHub Actions):
+# the hosted CodeScene Code Health Review PR check is the enforcement there.
 health *FILES:
     #!/usr/bin/env bash
     set -uo pipefail
+    if [ -n "${CI:-}" ]; then
+      echo "note: CI detected — skipping local Code Health gate (hosted CodeScene check applies instead)." >&2
+      exit 0
+    fi
     cs=$(command -v cs || echo "$HOME/.local/bin/cs")
     if [ ! -x "$cs" ]; then
-      echo "warning: CodeScene 'cs' CLI not found — skipping Code Health gate (hosted CI check still applies)." >&2
-      exit 0
+      echo "error: CodeScene 'cs' CLI not found — required locally (CLAUDE.md §Code Health). Ask the user to install it rather than working around it." >&2
+      exit 1
     fi
     export CS_DISABLE_VERSION_CHECK=1
     files=()
