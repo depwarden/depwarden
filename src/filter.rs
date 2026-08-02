@@ -174,7 +174,16 @@ async fn fetch_and_persist_missing(
                 if missing.contains(version.as_str()) {
                     let naive = dt.naive_utc();
                     upload_times.insert(version.clone(), naive);
-                    let _ = package_versions::insert(env.db, env.package, version, naive).await;
+                    if let Err(err) =
+                        package_versions::insert(env.db, env.package, version, naive).await
+                    {
+                        tracing::warn!(
+                            package = env.package,
+                            version = %version,
+                            error = %err,
+                            "caching fetched upload time failed; version still served this request"
+                        );
+                    }
                 }
             }
         }
@@ -497,6 +506,57 @@ mod tests {
         .await
         .expect("create table failed");
         db
+    }
+
+    /// A bare in-memory `SQLite` DB with both tables present but an `INSERT`
+    /// trigger on `package_versions` that always aborts, so `find_upload_times`
+    /// and `find_approved` succeed while any cache insert fails.
+    async fn db_with_insert_abort() -> DatabaseConnection {
+        use sea_orm::ConnectionTrait;
+        let db = db_with_versions_only().await;
+        db.execute_unprepared(
+            "CREATE TABLE package_approvals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                package TEXT NOT NULL,
+                version TEXT NOT NULL,
+                approved_by TEXT NOT NULL,
+                approved_at DATETIME NOT NULL,
+                note TEXT,
+                UNIQUE(package, version)
+            );
+            CREATE TRIGGER block_version_insert BEFORE INSERT ON package_versions
+            BEGIN
+                SELECT RAISE(ABORT, 'insert blocked');
+            END;",
+        )
+        .await
+        .expect("create schema failed");
+        db
+    }
+
+    /// A failed cache insert of a freshly-fetched upload time is swallowed: the
+    /// version is still served this request, and no row is persisted.
+    #[tokio::test]
+    async fn insert_failure_still_serves_fetched_version() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = mock_pypi_json(
+            &mut server,
+            "insfail-pkg",
+            200,
+            &pypi_json_body(&[("1.0.0", 10)]),
+        )
+        .await;
+        let fx = wrap(db_with_insert_abort().await, &server.url(), "insfail-pkg");
+
+        let approved = fx.approved(&["1.0.0"]).await;
+        mock.assert_async().await;
+
+        assert_eq!(
+            approved,
+            vec!["1.0.0"],
+            "an old fetched version must still be served even when caching its upload time fails"
+        );
+        fx.assert_cached("1.0.0", false).await;
     }
 
     /// DB-only decision paths for `filter_index`: time-gate approve/block,

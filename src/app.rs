@@ -65,6 +65,19 @@ impl App {
         }
         Err(Error::Message(MISSING_JWT_SECRET_MESSAGE.to_string()))
     }
+
+    fn upstream_client_builder() -> reqwest::ClientBuilder {
+        reqwest::Client::builder()
+            .timeout(UPSTREAM_REQUEST_TIMEOUT)
+            .connect_timeout(UPSTREAM_CONNECT_TIMEOUT)
+    }
+
+    fn build_upstream_client(builder: reqwest::ClientBuilder) -> Result<HttpClient> {
+        builder
+            .build()
+            .map(HttpClient)
+            .map_err(|e| Error::Message(format!("failed to build upstream HTTP client: {e}")))
+    }
 }
 
 #[async_trait]
@@ -103,12 +116,8 @@ impl Hooks for App {
         let settings = Settings::from_json(ctx.config.settings.as_ref())
             .map_err(|e| Error::Message(format!("invalid proxy settings: {e}")))?;
         ctx.shared_store.insert(settings.proxy);
-        let http_client = reqwest::Client::builder()
-            .timeout(UPSTREAM_REQUEST_TIMEOUT)
-            .connect_timeout(UPSTREAM_CONNECT_TIMEOUT)
-            .build()
-            .expect("failed to build upstream HTTP client");
-        ctx.shared_store.insert(HttpClient(http_client));
+        ctx.shared_store
+            .insert(Self::build_upstream_client(Self::upstream_client_builder())?);
         Ok(ctx)
     }
 
@@ -261,6 +270,21 @@ mod tests {
 
         let result = App::after_context(ctx).await;
         assert!(result.is_err(), "invalid proxy settings must be rejected");
+    }
+
+    /// `build_upstream_client` surfaces a `reqwest` builder failure as an
+    /// `Error::Message` rather than panicking. An inverted TLS version range
+    /// (minimum above maximum) forces `build` to fail.
+    #[test]
+    fn build_upstream_client_reports_builder_failure() {
+        let broken = reqwest::Client::builder()
+            .min_tls_version(reqwest::tls::Version::TLS_1_3)
+            .max_tls_version(reqwest::tls::Version::TLS_1_2);
+        let result = App::build_upstream_client(broken);
+        assert!(
+            result.is_err(),
+            "a failing reqwest builder must yield an error"
+        );
     }
 
     /// `before_routes` builds a router without error.  The routes themselves are

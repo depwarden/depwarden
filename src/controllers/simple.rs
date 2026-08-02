@@ -84,10 +84,10 @@ pub async fn root_index(
 ///
 /// # Errors
 ///
-/// Returns a `loco_rs::Error::Message` if the upstream index fetch fails with
-/// any [`PypiError`] other than `NotFound` (which is mapped to a 404
-/// response), or if the approval [`filter_index`] step returns a
-/// [`FilterError`].
+/// Returns a `loco_rs::Error::Message` if the approval [`filter_index`] step
+/// returns a [`FilterError`]. Upstream fetch failures are mapped to responses,
+/// not errors: `NotFound` becomes a 404 and any other [`PypiError`] becomes a
+/// 502 `Bad Gateway`.
 pub async fn package_index(
     State(ctx): State<AppContext>,
     SharedStore(config): SharedStore<ProxyConfig>,
@@ -111,7 +111,7 @@ pub async fn package_index(
         Err(PypiError::NotFound { .. }) => {
             return Ok((StatusCode::NOT_FOUND, "Not Found").into_response())
         }
-        Err(e) => return Err(loco_rs::Error::Message(format!("upstream error: {e}"))),
+        Err(_) => return Ok((StatusCode::BAD_GATEWAY, "Bad Gateway").into_response()),
     };
 
     let filtered = filter_index(
@@ -192,7 +192,7 @@ struct JsonFile<'a> {
 }
 
 /// Render the approved files as a `PEP 691` JSON simple index.
-fn render_json(package: &str, files: &[PackageFile]) -> impl IntoResponse {
+fn render_json<'a>(package: &'a str, files: &'a [PackageFile]) -> impl IntoResponse + 'a {
     let body = JsonIndex {
         meta: JsonMeta { api_version: "1.0" },
         name: package,
@@ -211,7 +211,7 @@ fn render_json(package: &str, files: &[PackageFile]) -> impl IntoResponse {
     (
         StatusCode::OK,
         [(header::CONTENT_TYPE, "application/vnd.pypi.simple.v1+json")],
-        serde_json::to_string(&body).unwrap_or_default(),
+        axum::Json(body),
     )
 }
 
@@ -523,16 +523,17 @@ mod tests {
     /// How an upstream error status for the simple index maps onto the proxy
     /// response:
     /// - `404` → `PypiError::NotFound`, proxied verbatim as `404`.
-    /// - `503` → `PypiError::UnexpectedStatus`, an unhandled `Err(e)` → `500`.
+    /// - `503` → `PypiError::UnexpectedStatus`, an unhandled `Err(_)` → `502`
+    ///   `Bad Gateway` with a concise body.
     #[tokio::test]
     #[serial]
     async fn test_get_simple_package_maps_upstream_error() {
         let cases = [
-            ("ghost-pkg", 404, StatusCode::NOT_FOUND),
-            ("broken-pkg", 503, StatusCode::INTERNAL_SERVER_ERROR),
+            ("ghost-pkg", 404, StatusCode::NOT_FOUND, "Not Found"),
+            ("broken-pkg", 503, StatusCode::BAD_GATEWAY, "Bad Gateway"),
         ];
 
-        for (pkg, upstream_status, expected) in cases {
+        for (pkg, upstream_status, expected, expected_body) in cases {
             let mut upstream = mockito::Server::new_async().await;
             let mock = upstream
                 .mock("GET", format!("/simple/{pkg}/").as_str())
@@ -547,6 +548,7 @@ mod tests {
 
             mock.assert_async().await;
             assert_eq!(resp.status_code(), expected, "package {pkg}");
+            assert_eq!(resp.text(), expected_body, "package {pkg} body");
         }
     }
 
