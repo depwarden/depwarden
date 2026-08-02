@@ -109,8 +109,43 @@ no-banned-files:
       exit 1
     fi
 
-# Run everything: fmt, lint, test
-check: fmt-check no-clippy-allow no-clippy-lint-carveout no-banned-files lint test
+# Fail if any given .rs file scores below CodeScene Code Health 10.0 (9+ is not
+# "good enough" — see CLAUDE.md §Code Health). Staged files are passed by the
+# prek hook; with no args, scans all tracked .rs. Non-scorable files (stubs that
+# score null) are skipped. Missing `cs` CLI warns and skips (CI's hosted
+# CodeScene check is the backstop there); a present `cs` fails closed below 10.0.
+health *FILES:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    cs=$(command -v cs || echo "$HOME/.local/bin/cs")
+    if [ ! -x "$cs" ]; then
+      echo "warning: CodeScene 'cs' CLI not found — skipping Code Health gate (hosted CI check still applies)." >&2
+      exit 0
+    fi
+    export CS_DISABLE_VERSION_CHECK=1
+    files="{{FILES}}"
+    if [ -z "$files" ]; then
+      files=$(git ls-files '*.rs' | grep -vE '^(src/models/_entities/|migration/)')
+    fi
+    fail=0
+    for f in $files; do
+      case "$f" in src/models/_entities/*|migration/*) continue;; esac
+      [ -f "$f" ] || continue
+      raw=$("$cs" review --output-format json "$f" 2>/dev/null) || { echo "error: 'cs review' failed for $f (failing closed)." >&2; exit 1; }
+      score=$(printf '%s' "$raw" | python3 -c 'import sys, json; d = json.load(sys.stdin); sys.exit("missing score key") if "score" not in d else print("null" if d["score"] is None else d["score"])') || { echo "error: could not parse 'cs review' output for $f (failing closed)." >&2; exit 1; }
+      [ "$score" = "null" ] && continue
+      if awk "BEGIN{exit !($score < 10.0)}"; then
+        echo "Code Health $score (< 10.0): $f" >&2
+        fail=1
+      fi
+    done
+    if [ "$fail" = "1" ]; then
+      echo "error: Code Health below 10.0 — refactor the regression rather than declaring done (CLAUDE.md §Code Health)." >&2
+      exit 1
+    fi
+
+# Run everything: fmt, lint, health, test
+check: fmt-check no-clippy-allow no-clippy-lint-carveout no-banned-files lint health test
 
 # ── Build ──────────────────────────────────────────────────────────────────────
 

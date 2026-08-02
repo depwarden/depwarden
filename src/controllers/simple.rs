@@ -205,8 +205,7 @@ fn render_json<'a>(package: &'a str, files: &'a [PackageFile]) -> impl IntoRespo
 }
 
 const JSON_MEDIA_TYPE: (&str, &str) = ("application", "vnd.pypi.simple.v1+json");
-const HTML_MEDIA_TYPES: [(&str, &str); 2] =
-    [("application", "vnd.pypi.simple.v1+html"), ("text", "html")];
+const HTML_MEDIA_TYPE: (&str, &str) = ("text", "html");
 
 struct MediaRange {
     media_type: String,
@@ -222,7 +221,12 @@ fn parse_accept(accept: &str) -> Vec<MediaRange> {
             let media = parts.next().unwrap_or("").trim();
             let (media_type, subtype) = media.split_once('/')?;
             let quality = parts
-                .filter_map(|p| p.trim().strip_prefix("q=").map(str::trim))
+                .filter_map(|p| {
+                    let (name, value) = p.split_once('=')?;
+                    name.trim()
+                        .eq_ignore_ascii_case("q")
+                        .then_some(value.trim())
+                })
                 .next_back()
                 .map_or(1.0, |v| v.parse().unwrap_or(0.0));
             Some(MediaRange {
@@ -247,20 +251,25 @@ fn media_quality(ranges: &[MediaRange], media_type: &str, subtype: &str) -> f64 
 
 /// Decide whether the `Accept` header prefers `PEP 691` JSON over HTML.
 ///
-/// Parses media ranges with q-values and selects JSON only when its effective
-/// quality is positive and strictly greater than the best HTML alternative,
+/// Merges all `Accept` header fields, parses media ranges with q-values
+/// (case-insensitive `q`), and selects JSON only when its effective quality is
+/// positive and strictly greater than the served `text/html` alternative,
 /// honouring `q=0` exclusions and defaulting to HTML on ties or when no
-/// `Accept` header is present.
+/// `Accept` header is present. Ranges the proxy cannot serve (e.g.
+/// `application/vnd.pypi.simple.v1+html`) do not count against JSON.
 fn accept_prefers_json(headers: &HeaderMap) -> bool {
-    let Some(accept) = headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()) else {
-        return false;
-    };
-    let ranges = parse_accept(accept);
-    let json_quality = media_quality(&ranges, JSON_MEDIA_TYPE.0, JSON_MEDIA_TYPE.1);
-    let html_quality = HTML_MEDIA_TYPES
+    let accept = headers
+        .get_all(header::ACCEPT)
         .iter()
-        .map(|(t, s)| media_quality(&ranges, t, s))
-        .fold(0.0, f64::max);
+        .filter_map(|v| v.to_str().ok())
+        .collect::<Vec<_>>()
+        .join(",");
+    if accept.is_empty() {
+        return false;
+    }
+    let ranges = parse_accept(&accept);
+    let json_quality = media_quality(&ranges, JSON_MEDIA_TYPE.0, JSON_MEDIA_TYPE.1);
+    let html_quality = media_quality(&ranges, HTML_MEDIA_TYPE.0, HTML_MEDIA_TYPE.1);
     json_quality > 0.0 && json_quality > html_quality
 }
 
@@ -424,19 +433,14 @@ mod tests {
         );
 
         let body = resp.text();
-        assert!(
-            body.contains("requests-2.31.0.tar.gz"),
-            "old version must be present"
-        );
-        assert!(
-            body.contains("requests-2.32.0.tar.gz"),
-            "new version must be present (delay=0)"
-        );
-        assert!(
-            body.contains("<title>Links for requests</title>"),
-            "must have title"
-        );
-        assert!(body.contains("<h1>Links for requests</h1>"), "must have h1");
+        for needle in [
+            "requests-2.31.0.tar.gz",
+            "requests-2.32.0.tar.gz",
+            "<title>Links for requests</title>",
+            "<h1>Links for requests</h1>",
+        ] {
+            assert!(body.contains(needle), "HTML index missing {needle}: {body}");
+        }
     }
 
     /// GET /simple/requests/ with PEP 691 JSON Accept → 200 JSON with correct
@@ -487,17 +491,18 @@ mod tests {
         let files = parsed["files"].as_array().expect("files must be array");
         assert!(!files.is_empty(), "files array must be non-empty");
         let first_file = &files[0];
-        assert!(
-            first_file["filename"].is_string(),
-            "filename must be present"
-        );
-        assert!(first_file["url"].is_string(), "url must be present");
-        assert!(first_file["hashes"].is_object(), "hashes must be present");
         assert_eq!(
             first_file["hashes"]["sha256"], "abc",
             "the upstream sha256 hash must be passed through, not dropped"
         );
-        assert!(first_file["yanked"].is_boolean(), "yanked must be present");
+        for (field, present) in [
+            ("filename", first_file["filename"].is_string()),
+            ("url", first_file["url"].is_string()),
+            ("hashes", first_file["hashes"].is_object()),
+            ("yanked", first_file["yanked"].is_boolean()),
+        ] {
+            assert!(present, "{field} must be present in {first_file}");
+        }
     }
 
     /// delay=7, one version uploaded 1 day ago (blocked), one 10 days ago
@@ -700,20 +705,46 @@ mod tests {
             accept_prefers_json(&headers)
         }
 
-        assert!(accept("application/vnd.pypi.simple.v1+json"));
-        assert!(accept(
-            "application/vnd.pypi.simple.v1+json;q=0.9, text/html;q=0.8"
-        ));
-        assert!(!accept("application/*"));
-        assert!(!accept(
-            "application/vnd.pypi.simple.v1+json;q=0.5, text/html;q=0.5"
-        ));
-        assert!(!accept("application/vnd.pypi.simple.v1+json;q=0, */*"));
-        assert!(!accept("text/html, */*"));
-        assert!(!accept("application/vnd.pypi.simple.v1+html"));
-        assert!(!accept("garbage-without-slash"));
-        assert!(!accept("application/vnd.pypi.simple.v1+json;q=notanumber"));
+        for (value, expected) in [
+            ("application/vnd.pypi.simple.v1+json", true),
+            (
+                "application/vnd.pypi.simple.v1+json;q=0.9, text/html;q=0.8",
+                true,
+            ),
+            (
+                "application/vnd.pypi.simple.v1+json, application/vnd.pypi.simple.v1+html",
+                true,
+            ),
+            ("application/*", true),
+            (
+                "application/vnd.pypi.simple.v1+json;q=0.5, text/html;q=0.5",
+                false,
+            ),
+            ("application/vnd.pypi.simple.v1+json;q=0, */*", false),
+            ("application/vnd.pypi.simple.v1+json;Q=0", false),
+            ("text/html, */*", false),
+            ("application/vnd.pypi.simple.v1+html", false),
+            ("garbage-without-slash", false),
+            ("application/vnd.pypi.simple.v1+json;q=notanumber", false),
+        ] {
+            assert_eq!(accept(value), expected, "accept({value:?})");
+        }
+
         assert!(!accept_prefers_json(&HeaderMap::new()));
+
+        let mut repeated = HeaderMap::new();
+        repeated.append(
+            header::ACCEPT,
+            axum::http::HeaderValue::from_static("text/html;q=0.5"),
+        );
+        repeated.append(
+            header::ACCEPT,
+            axum::http::HeaderValue::from_static("application/vnd.pypi.simple.v1+json;q=0.9"),
+        );
+        assert!(
+            accept_prefers_json(&repeated),
+            "repeated Accept fields must be merged before negotiation"
+        );
     }
 
     /// Verify that `render_html` escapes special characters in the URL (href),
@@ -747,43 +778,26 @@ mod tests {
         let body_bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let body = std::str::from_utf8(&body_bytes).unwrap();
 
-        assert!(
-            body.contains("<title>Links for my-pkg</title>"),
-            "title missing: {body}"
-        );
-        assert!(
-            body.contains("<h1>Links for my-pkg</h1>"),
-            "h1 missing: {body}"
-        );
+        for needle in [
+            "<title>Links for my-pkg</title>",
+            "<h1>Links for my-pkg</h1>",
+            "href=\"/packages/my-pkg-1.0.tar.gz#sha256=ab&quot;cd\"",
+            "data-yanked=\"\"",
+            "data-requires-python=\"&gt;=3.8,&lt;4\"",
+            "pkg&amp;name-2.0.tar.gz",
+        ] {
+            assert!(
+                body.contains(needle),
+                "rendered HTML missing {needle}: {body}"
+            );
+        }
 
-        assert!(
-            body.contains("href=\"/packages/my-pkg-1.0.tar.gz#sha256=ab&quot;cd\""),
-            "href quote must be escaped: {body}"
-        );
-        assert!(
-            !body.contains("sha256=ab\"cd"),
-            "raw quote must not appear in href: {body}"
-        );
-
-        assert!(
-            body.contains("data-yanked=\"\""),
-            "data-yanked missing: {body}"
-        );
-
-        assert!(
-            body.contains("data-requires-python=\"&gt;=3.8,&lt;4\""),
-            "data-requires-python not escaped: {body}"
-        );
-
-        assert!(
-            body.contains("pkg&amp;name-2.0.tar.gz"),
-            "ampersand in filename must be escaped: {body}"
-        );
-
-        assert!(
-            !body.contains("pkg&amp;name-2.0.tar.gz\" data-yanked"),
-            "non-yanked file must not have data-yanked: {body}"
-        );
+        for forbidden in ["sha256=ab\"cd", "pkg&amp;name-2.0.tar.gz\" data-yanked"] {
+            assert!(
+                !body.contains(forbidden),
+                "rendered HTML must not contain {forbidden}: {body}"
+            );
+        }
     }
 
     /// When the upstream host is unreachable the `root_index` handler must

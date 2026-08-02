@@ -132,6 +132,16 @@ hooks = [
     verbose = true
   },
   {
+    id = "code-health",
+    name = "code health 10.0",
+    entry = "just health",
+    language = "system",
+    pass_filenames = true,
+    types = ["rust"],
+    exclude = '^(src/models/_entities/|migration/)',
+    verbose = true
+  },
+  {
     id = "cargo-test",
     name = "cargo test",
     entry = "just test",
