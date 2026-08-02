@@ -1,0 +1,33 @@
+src/controllers/simple.rs
+  s_8bcc6c7abb83ad::t_25a60dbd6e8318 214
+  s_8bcc6c7abb83ad::t_3752ac4e104933 526-527,532-533,536,551
+  s_8bcc6c7abb83ad::t_78cc523a5a64ba 114
+  s_8bcc6c7abb83ad::t_300f72eea8b584 87-90
+  s_8bcc6c7abb83ad::t_80f807ba384325 195
+src/filter.rs
+  s_8bcc6c7abb83ad::t_870c3b28407fa0 542-548
+  s_8bcc6c7abb83ad::t_6c2d11aca27599 182
+  s_8bcc6c7abb83ad::t_4109d56778cdf4 177-181,183-186
+  s_8bcc6c7abb83ad::t_61f630c76aaaa3 511-541,549-561
+src/app.rs
+  s_8bcc6c7abb83ad::t_4f92d6ac6eda83 275-287
+  s_8bcc6c7abb83ad::t_1356c519f14958 68-80,273
+  s_8bcc6c7abb83ad::t_f171e5eed98f08 119-120
+  s_8bcc6c7abb83ad::t_0b75617f16ece7 274
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "3bcdca17c679b1086ea92c291b88e50c90ece2c5",
+  "prompts": {},
+  "sessions": {
+    "s_8bcc6c7abb83ad": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "46916f42-1a06-4d2d-a41f-6c2ef5c72519",
+        "model": "claude-opus-4-8"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    }
+  }
+}
