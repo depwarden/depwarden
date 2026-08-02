@@ -240,7 +240,8 @@ struct ReleaseFile {
 ///
 /// # Errors
 ///
-/// Returns [`PypiError::NotFound`] on a 404, [`PypiError::UnexpectedStatus`]
+/// Returns [`PypiError::InvalidUpstreamUrl`] if the configured base URL cannot
+/// be parsed, [`PypiError::NotFound`] on a 404, [`PypiError::UnexpectedStatus`]
 /// on any other non-success status, [`PypiError::Http`] if the request or body
 /// read fails, and [`PypiError::Json`] if a PEP 691 JSON body fails to parse.
 pub async fn fetch_simple_index(
@@ -277,7 +278,8 @@ pub async fn fetch_simple_index(
 ///
 /// # Errors
 ///
-/// Returns [`PypiError::NotFound`] on a 404, [`PypiError::UnexpectedStatus`]
+/// Returns [`PypiError::InvalidUpstreamUrl`] if the configured base URL cannot
+/// be parsed, [`PypiError::NotFound`] on a 404, [`PypiError::UnexpectedStatus`]
 /// on any other non-success status, [`PypiError::Http`] if the request or body
 /// read fails, [`PypiError::Json`] if the JSON body fails to parse, and
 /// [`PypiError::DateTime`] if an upload timestamp cannot be parsed.

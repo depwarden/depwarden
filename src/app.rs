@@ -28,18 +28,9 @@ const UPSTREAM_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// from (and shorter than) the overall request timeout above.
 const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Shortest production `JWT_SECRET` accepted. A value below this is treated as
-/// too weak to sign tokens with, so boot is refused just as for a missing one.
 const MINIMUM_JWT_SECRET_LENGTH: usize = 32;
 
-/// Operator-facing banner shown when a production deployment has no usable
-/// signing secret. Printed via `Display` from `main`, so the failure reads as
-/// actionable guidance rather than a debug stack trace.
-const MISSING_JWT_SECRET_MESSAGE: &str = concat!(
-    "\n",
-    "──────────────────────────────────────────────────────────────────────\n",
-    "  Refusing to start: JWT_SECRET is not set.\n",
-    "──────────────────────────────────────────────────────────────────────\n",
+const MISSING_JWT_SECRET_BODY: &str = concat!(
     "\n",
     "  In production the server signs authentication tokens with this key.\n",
     "  Starting with an empty or placeholder secret would let anyone forge\n",
@@ -53,6 +44,15 @@ const MISSING_JWT_SECRET_MESSAGE: &str = concat!(
     "  next to docker-compose.yml.\n",
 );
 
+/// Operator-facing banner shown when a production deployment has no usable
+/// signing secret. Printed via `Display` from `main`, so the failure reads as
+/// actionable guidance rather than a debug stack trace.
+fn missing_jwt_secret_message(reason: &str) -> String {
+    format!(
+        "\n──────────────────────────────────────────────────────────────────────\n  Refusing to start: {reason}\n──────────────────────────────────────────────────────────────────────\n{MISSING_JWT_SECRET_BODY}"
+    )
+}
+
 impl App {
     /// Guards a production boot against a missing or placeholder signing secret.
     ///
@@ -65,10 +65,16 @@ impl App {
             return Ok(());
         }
         let secret = secret.unwrap_or_default().trim();
-        if secret.len() >= MINIMUM_JWT_SECRET_LENGTH && !secret.starts_with("changeme") {
+        let reason = if secret.is_empty() {
+            "JWT_SECRET is not set."
+        } else if secret.starts_with("changeme") {
+            "JWT_SECRET is still set to its placeholder value."
+        } else if secret.len() < MINIMUM_JWT_SECRET_LENGTH {
+            "JWT_SECRET is too short."
+        } else {
             return Ok(());
-        }
-        Err(Error::Message(MISSING_JWT_SECRET_MESSAGE.to_string()))
+        };
+        Err(Error::Message(missing_jwt_secret_message(reason)))
     }
 
     fn upstream_client_builder() -> reqwest::ClientBuilder {

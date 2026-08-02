@@ -181,7 +181,7 @@ async fn fetch_and_persist_missing(
                             package = env.package,
                             version = %version,
                             error = %err,
-                            "caching fetched upload time failed; version still served this request"
+                            "caching fetched upload time failed; timestamp still available for this request only"
                         );
                     }
                 }
@@ -488,8 +488,6 @@ mod tests {
             .expect("failed to open in-memory SQLite")
     }
 
-    /// A bare in-memory `SQLite` DB with only `package_versions`, so
-    /// `find_upload_times` succeeds but `find_approved` fails.
     async fn db_with_versions_only() -> DatabaseConnection {
         use sea_orm::ConnectionTrait;
         let db = bare_db().await;
@@ -508,9 +506,6 @@ mod tests {
         db
     }
 
-    /// A bare in-memory `SQLite` DB with both tables present but an `INSERT`
-    /// trigger on `package_versions` that always aborts, so `find_upload_times`
-    /// and `find_approved` succeed while any cache insert fails.
     async fn db_with_insert_abort() -> DatabaseConnection {
         use sea_orm::ConnectionTrait;
         let db = db_with_versions_only().await;

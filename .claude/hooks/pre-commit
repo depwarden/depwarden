@@ -16,8 +16,10 @@
 
 set -euo pipefail
 
-# Skip if no staged changes
-if git diff --cached --quiet 2>/dev/null; then
+# Skip if no staged changes, unless this is a `git commit --allow-empty` (which
+# would otherwise let an off-TTY empty commit slip past confirmation entirely).
+parent_cmd="$(ps -o args= -p "$PPID" 2>/dev/null || true)"
+if [[ "$parent_cmd" != *--allow-empty* ]] && git diff --cached --quiet 2>/dev/null; then
     echo "pre-commit (commit-block): nothing to commit, skipping."
     exit 0
 fi

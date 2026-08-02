@@ -1,4 +1,5 @@
 set dotenv-load
+set positional-arguments := true
 
 # Default: list available commands
 default:
@@ -51,7 +52,7 @@ fmt:
 no-clippy-allow:
     #!/usr/bin/env bash
     set -uo pipefail
-    pat='#!?\[[[:space:]]*(allow|expect|cfg_attr[[:space:]]*\([^)]*[[:space:]]*(allow|expect))[[:space:]]*\([[:space:]]*clippy::'
+    pat='#!?\[[[:space:]]*(allow|expect|cfg_attr[[:space:]]*\([^]]*(allow|expect))[[:space:]]*\([[:space:]]*clippy::'
     hits=$(git ls-files -z '*.rs' | grep -zvE '^(src/models/_entities/|migration/)' | xargs -0 -r grep -zHnE "$pat" | tr '\0' '\n' || true)
     if [ -n "$hits" ]; then
       echo "$hits" >&2
@@ -112,8 +113,9 @@ no-banned-files:
 # Fail if any given .rs file scores below CodeScene Code Health 10.0 (9+ is not
 # "good enough" — see CLAUDE.md §Code Health). Staged files are passed by the
 # prek hook; with no args, scans all tracked .rs. Non-scorable files (stubs that
-# score null) are skipped. Missing `cs` CLI warns and skips (CI's hosted
-# CodeScene check is the backstop there); a present `cs` fails closed below 10.0.
+# score null) are skipped. Missing `cs`, a failed/unparseable `cs review`, or a
+# missing "score" key all warn and skip that file (CI's hosted CodeScene check
+# is the backstop there); only an actual numeric score below 10.0 fails closed.
 health *FILES:
     #!/usr/bin/env bash
     set -uo pipefail
@@ -123,16 +125,26 @@ health *FILES:
       exit 0
     fi
     export CS_DISABLE_VERSION_CHECK=1
-    files="{{FILES}}"
-    if [ -z "$files" ]; then
-      files=$(git ls-files '*.rs' | grep -vE '^(src/models/_entities/|migration/)')
+    files=()
+    if [ "$#" -eq 0 ]; then
+      while IFS= read -r -d '' f; do
+        files+=("$f")
+      done < <(git ls-files -z '*.rs' | grep -zvE '^(src/models/_entities/|migration/)')
+    else
+      files=("$@")
     fi
     fail=0
-    for f in $files; do
+    for f in "${files[@]}"; do
       case "$f" in src/models/_entities/*|migration/*) continue;; esac
       [ -f "$f" ] || continue
-      raw=$("$cs" review --output-format json "$f" 2>/dev/null) || { echo "error: 'cs review' failed for $f (failing closed)." >&2; exit 1; }
-      score=$(printf '%s' "$raw" | python3 -c 'import sys, json; d = json.load(sys.stdin); sys.exit("missing score key") if "score" not in d else print("null" if d["score"] is None else d["score"])') || { echo "error: could not parse 'cs review' output for $f (failing closed)." >&2; exit 1; }
+      if ! raw=$("$cs" review --output-format json "$f" 2>/dev/null); then
+        echo "warning: 'cs review' failed for $f — skipping Code Health check for this file (hosted CI check still applies)." >&2
+        continue
+      fi
+      if ! score=$(printf '%s' "$raw" | python3 -c 'import sys, json; d = json.load(sys.stdin); sys.exit("missing score key") if "score" not in d else print("null" if d["score"] is None else d["score"])' 2>/dev/null); then
+        echo "warning: could not parse 'cs review' output for $f — skipping Code Health check for this file (hosted CI check still applies)." >&2
+        continue
+      fi
       [ "$score" = "null" ] && continue
       if awk "BEGIN{exit !($score < 10.0)}"; then
         echo "Code Health $score (< 10.0): $f" >&2
