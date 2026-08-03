@@ -138,7 +138,7 @@ hooks = [
     language = "system",
     pass_filenames = true,
     types = ["rust"],
-    exclude = '^(src/models/_entities/|migration/)',
+    exclude = "^(src/models/_entities/|migration/)",
     verbose = true
   },
   {

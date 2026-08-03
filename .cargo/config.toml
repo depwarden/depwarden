@@ -6,5 +6,5 @@ loco = "run --"
 # to unix-like targets only, rather than the global [build] table, to avoid
 # breaking Windows builds. `nice` is invoked as `nice rustc …`, i.e. rustc at
 # the default +10 niceness.
-[target.'cfg(unix)']
+[target."cfg(unix)"]
 rustc-wrapper = "nice"
