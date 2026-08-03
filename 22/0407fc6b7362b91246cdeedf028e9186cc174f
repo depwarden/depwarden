@@ -1,0 +1,35 @@
+src/models/package_approvals.rs
+  s_93d070f6206b55::t_3f39e2fc113d87 321-330
+Dockerfile
+  s_93d070f6206b55::t_0612f27df5d71e 2
+Cargo.toml
+  s_93d070f6206b55::t_1243a04c642dbc 67
+.github/workflows/CI.yml
+  s_93d070f6206b55::t_28e25389b3a3ec 49-50
+.cargo/config.toml
+  s_93d070f6206b55::t_5bc1935f108d16 5-9
+justfile
+  s_93d070f6206b55::t_653d23c44d374e 103-104,108,111
+  s_93d070f6206b55::t_0c185a9d6613db 28-29
+  s_93d070f6206b55::t_2453917fdede8b 27
+.claude/settings.json
+  s_93d070f6206b55::t_23114c0342624e 19
+src/tasks/revoke.rs
+  s_93d070f6206b55::t_3f39e2fc113d87 253-273
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "220407fc6b7362b91246cdeedf028e9186cc174f",
+  "prompts": {},
+  "sessions": {
+    "s_93d070f6206b55": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9894bb37-a2c8-41a6-adf6-0b2c27ee3651",
+        "model": "claude-sonnet-5"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    }
+  }
+}
