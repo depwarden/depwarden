@@ -94,8 +94,6 @@ mod tests {
     use loco_rs::testing::prelude::*;
     use serial_test::serial;
 
-    /// The persisted business fields of a row, as a single comparable tuple.
-    /// Comparing tuples keeps each test to one assertion (no large blocks).
     type Fields<'a> = (&'a str, &'a str, &'a str, Option<&'a str>);
 
     fn fields(model: &Model) -> Fields<'_> {
@@ -107,7 +105,6 @@ mod tests {
         )
     }
 
-    /// Insert persists every field verbatim, with and without a note.
     #[tokio::test]
     #[serial]
     async fn test_insert_persists_all_fields() {
@@ -139,7 +136,6 @@ mod tests {
         }
     }
 
-    /// An inserted approval is persisted and queryable by its exact version.
     #[tokio::test]
     #[serial]
     async fn test_insert_requires_exact_version() {
@@ -168,7 +164,6 @@ mod tests {
         );
     }
 
-    /// `find_by_package` returns an empty vec when no approvals exist for a package.
     #[tokio::test]
     #[serial]
     async fn test_find_by_package_returns_empty_for_unknown_package() {
@@ -182,8 +177,6 @@ mod tests {
         assert!(rows.is_empty(), "expected no approvals for unknown package");
     }
 
-    /// Multiple approvals for the same package are all returned by
-    /// `find_by_package`, and rows for other packages are excluded.
     #[tokio::test]
     #[serial]
     async fn test_find_by_package_returns_all_rows() {
@@ -224,7 +217,6 @@ mod tests {
         );
     }
 
-    /// `approved_at` is persisted and is not the epoch.
     #[tokio::test]
     #[serial]
     async fn test_approved_at_is_set_on_insert() {
@@ -250,10 +242,6 @@ mod tests {
         );
     }
 
-    /// A second approval row for the same exact `(package, version)` pair is
-    /// rejected at the DB layer by the `UNIQUE(package, version)` index —
-    /// approvals are idempotent: re-approving an already-approved version
-    /// must not create a duplicate row.
     #[tokio::test]
     #[serial]
     async fn test_duplicate_approval_violates_unique_constraint() {
@@ -284,10 +272,6 @@ mod tests {
         );
     }
 
-    /// `find_approved` returns only the subset of requested versions that
-    /// have an approval row, resolved in a single query, excluding both a
-    /// version that was never approved and one approved for a different
-    /// package.
     #[tokio::test]
     #[serial]
     async fn test_find_approved_returns_found_subset() {
@@ -334,9 +318,18 @@ mod tests {
             vec!["2.1.0".to_string(), "2.2.0".to_string()],
             "only the versions approved for pandas must be returned"
         );
+
+        let rows = Entity::find()
+            .filter(Column::Version.is_in(found.clone()))
+            .all(db)
+            .await
+            .expect("row lookup failed");
+        assert!(
+            rows.iter().all(|row| row.package == "pandas"),
+            "every returned row must belong to the pandas package, not a same-version row from another package"
+        );
     }
 
-    /// An empty `versions` slice returns an empty set without querying the DB.
     #[tokio::test]
     #[serial]
     async fn test_find_approved_empty_input_returns_empty_set() {
@@ -350,7 +343,6 @@ mod tests {
         assert!(found.is_empty());
     }
 
-    /// `find_approved` propagates a DB error (bare `SQLite` with no schema).
     #[tokio::test]
     async fn test_find_approved_propagates_db_error() {
         let db = sea_orm::Database::connect("sqlite::memory:")

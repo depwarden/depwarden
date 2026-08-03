@@ -250,6 +250,27 @@ mod tests {
         }
     }
 
+    /// `run()` normalizes a non-canonical CLI package arg (PEP 503) before
+    /// looking up the approval, so a differently-cased/punctuated arg still
+    /// finds and removes the canonically-stored row.
+    #[tokio::test]
+    #[serial]
+    async fn test_run_normalizes_non_canonical_package_arg() {
+        let boot: BootResult = boot_test::<App>().await.expect("boot failed");
+        let ctx = &boot.app_context;
+
+        seed(&ctx.db, "flask-foo", "1.0.0").await;
+
+        let vars = vars_for("Flask_Foo", Some("1.0.0"));
+        Revoke.run(ctx, &vars).await.expect("task failed");
+
+        assert_eq!(
+            remaining(&ctx.db, "flask-foo").await,
+            0,
+            "canonically-stored approval should have been revoked"
+        );
+    }
+
     /// Missing `package` arg returns an error.
     #[tokio::test]
     #[serial]

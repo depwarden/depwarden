@@ -180,8 +180,6 @@ mod tests {
         (chrono::Utc::now() - chrono::Duration::hours(n)).naive_utc()
     }
 
-    /// Boot a fresh app, seed each `(package, version, uploaded_at)` row, and
-    /// return the pending versions for `delay_days`.
     async fn pending_after_seeding(
         seeds: &[(&str, &str, NaiveDateTime)],
         delay_days: u32,
@@ -198,7 +196,6 @@ mod tests {
             .expect("query failed")
     }
 
-    /// With `delay_days` = 0 the result is always empty.
     #[tokio::test]
     #[serial]
     async fn test_pending_versions_zero_delay_returns_empty() {
@@ -209,7 +206,6 @@ mod tests {
         );
     }
 
-    /// Versions uploaded before the cutoff are not in quarantine.
     #[tokio::test]
     #[serial]
     async fn test_pending_versions_old_upload_not_included() {
@@ -227,7 +223,6 @@ mod tests {
         );
     }
 
-    /// Recent versions are included.
     #[tokio::test]
     #[serial]
     async fn test_pending_versions_recent_upload_included() {
@@ -239,13 +234,9 @@ mod tests {
         );
     }
 
-    /// A single case for the `approved`-flag table test.
     struct ApprovalCase {
-        /// `(package, version)` pairs to seed into `package_versions`.
         versions: &'static [(&'static str, &'static str)],
-        /// `(package, version)` pairs to seed into `package_approvals`.
         approvals: &'static [(&'static str, &'static str)],
-        /// `(package, version, expected_approved)` assertions.
         expect: &'static [(&'static str, &'static str, bool)],
     }
 
@@ -283,13 +274,6 @@ mod tests {
         }
     }
 
-    /// The `approved` flag reflects manual approvals exactly:
-    /// - a version with an exact approval is `approved = true`;
-    /// - an approval for a *different* version of the same package does not
-    ///   apply (no package-wide/blanket approval);
-    /// - a version with no approval is `approved = false`;
-    /// - approvals are batched per distinct package and must not leak across
-    ///   packages that share the same version string (D4).
     #[tokio::test]
     #[serial]
     async fn test_pending_versions_approved_flag() {
@@ -337,8 +321,6 @@ mod tests {
         }
     }
 
-    /// `days_remaining` is positive for a version still inside the window and
-    /// correctly reflects the elapsed upload time.
     #[tokio::test]
     #[serial]
     async fn test_pending_versions_days_remaining_is_positive_and_bounded() {
@@ -367,7 +349,6 @@ mod tests {
         );
     }
 
-    /// `run()` completes without error when no versions are pending.
     #[tokio::test]
     #[serial]
     async fn test_run_empty_table_prints_no_packages_message() {
@@ -379,7 +360,6 @@ mod tests {
         assert!(result.is_ok());
     }
 
-    /// `task()` returns correct metadata.
     #[test]
     fn test_task_info() {
         let info = ListPending.task();
@@ -387,7 +367,6 @@ mod tests {
         assert!(!info.detail.is_empty());
     }
 
-    /// Passing a valid `delay-days` CLI arg overrides the config value.
     #[tokio::test]
     #[serial]
     async fn test_run_with_delay_days_arg_overrides_config() {
@@ -406,7 +385,6 @@ mod tests {
         );
     }
 
-    /// Passing a non-numeric `delay-days` arg returns an error.
     #[tokio::test]
     #[serial]
     async fn test_run_invalid_delay_days_returns_error() {
@@ -422,11 +400,6 @@ mod tests {
         );
     }
 
-    /// `rows.iter().all(...)` closure is exercised when there are no pending
-    /// rows to iterate (empty vec — closure is never called, but the `all`
-    /// short-circuit hits the empty-iterator fast-path).  To drive the closure
-    /// body we need at least one non-matching row — use `days_ago(10)` with a
-    /// 7-day window so no rows exist, then seed a fresh row outside the window.
     #[tokio::test]
     #[serial]
     async fn test_pending_versions_old_upload_closure_exercised() {
@@ -448,8 +421,6 @@ mod tests {
         );
     }
 
-    /// `pending_versions` propagates a DB error (bare `SQLite` with no schema)
-    /// from the initial `package_versions` query.
     #[tokio::test]
     async fn test_pending_versions_propagates_db_error() {
         let db = sea_orm::Database::connect("sqlite::memory:")
@@ -462,11 +433,6 @@ mod tests {
         );
     }
 
-    /// `pending_versions` propagates a DB error from the batched
-    /// `find_approved` call. Uses a partial-schema DB: `package_versions`
-    /// exists and has a recent row (so the per-package approvals loop is
-    /// entered), but `package_approvals` is missing (→ "no such table" when
-    /// looking up approvals).
     #[tokio::test]
     async fn test_pending_versions_propagates_approvals_db_error() {
         use sea_orm::ConnectionTrait;
@@ -501,8 +467,6 @@ mod tests {
         );
     }
 
-    /// `run()` propagates a DB error from `pending_versions` (the `map_err` closure).
-    /// Override delay-days via CLI arg so the DB is actually queried.
     #[tokio::test]
     #[serial]
     async fn test_run_propagates_db_error_from_pending_versions() {
@@ -521,8 +485,6 @@ mod tests {
         );
     }
 
-    /// `run()` returns an error when `Settings::from_json` fails (the `map_err` closure).
-    /// Achieved by setting `config.settings` to a JSON value with a wrong type.
     #[tokio::test]
     #[serial]
     async fn test_run_returns_error_for_invalid_settings() {

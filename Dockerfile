@@ -1,5 +1,5 @@
 # ── Stage 1: builder ──────────────────────────────────────────────────────────
-FROM rust:1.97-alpine AS builder
+FROM rust:1.97-alpine3.24 AS builder
 
 # On Alpine, rustc already targets musl natively.
 # We need: musl-dev (headers/libc), gcc (C compiler for build scripts

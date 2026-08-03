@@ -24,7 +24,9 @@ watch:
 
 COVERAGE_FLAGS := "--ignore-filename-regex 'bin/main\\.rs|src/models/_entities|migration/src'"
 
-# Show coverage with missing lines highlighted; fails if below 100% (excludes only the binary entry-point shim)
+# Show coverage with missing lines highlighted; fails if below 100% (excludes the binary
+# entry-point shim, src/models/_entities (SeaORM-generated), and migration/src
+# (boilerplate migrations) — see CLAUDE.md's documented coverage exclusions)
 coverage:
     cargo llvm-cov --show-missing-lines --fail-under-lines 100 {{COVERAGE_FLAGS}}
 
@@ -98,15 +100,15 @@ no-clippy-lint-carveout:
       exit 1
     fi
 
-# Fail if any clippy.toml exists, tracked or not (clippy reads it either way;
-# clippy config belongs in Cargo.toml [workspace.lints])
+# Fail if any clippy.toml or .clippy.toml exists, tracked or not (clippy reads either
+# name either way; clippy config belongs in Cargo.toml [workspace.lints])
 no-banned-files:
     #!/usr/bin/env bash
     set -uo pipefail
-    banned=$(find . -name 'clippy.toml' -not -path '*/target/*' -not -path '*/.git/*')
+    banned=$(find . \( -name 'clippy.toml' -o -name '.clippy.toml' \) -not -path '*/target/*' -not -path '*/.git/*')
     if [ -n "$banned" ]; then
       echo "$banned" >&2
-      echo "error: banned clippy.toml present — put clippy config in Cargo.toml [workspace.lints], not clippy.toml." >&2
+      echo "error: banned clippy.toml/.clippy.toml present — put clippy config in Cargo.toml [workspace.lints], not clippy.toml." >&2
       exit 1
     fi
 

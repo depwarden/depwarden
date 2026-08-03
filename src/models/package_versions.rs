@@ -86,7 +86,6 @@ mod tests {
     use loco_rs::testing::prelude::*;
     use serial_test::serial;
 
-    /// A fixed, non-epoch upload timestamp shared by the insert tests.
     fn sample_time() -> chrono::NaiveDateTime {
         chrono::NaiveDateTime::parse_from_str("2024-01-15 10:00:00", "%Y-%m-%d %H:%M:%S").unwrap()
     }
@@ -118,9 +117,6 @@ mod tests {
         assert_eq!(found.version, "2.28.2");
     }
 
-    /// The unique constraint is on `(package, version)` together: re-inserting the
-    /// same version conflicts, while a different version of the same package does
-    /// not.
     #[tokio::test]
     #[serial]
     async fn test_unique_constraint_on_package_version() {
@@ -177,7 +173,6 @@ mod tests {
         assert!(found.is_none());
     }
 
-    /// `created_at` is set automatically and is not the epoch.
     #[tokio::test]
     #[serial]
     async fn test_created_at_is_set_on_insert() {
@@ -197,9 +192,6 @@ mod tests {
         );
     }
 
-    /// `find_upload_times` returns only the subset of requested versions that
-    /// exist, resolved in a single query, and leaves out both the version that
-    /// was never inserted and the version that belongs to a different package.
     #[tokio::test]
     #[serial]
     async fn test_find_upload_times_returns_found_subset() {
@@ -239,7 +231,6 @@ mod tests {
         assert!(!found.contains_key(version_never_inserted_for_django));
     }
 
-    /// An empty `versions` slice returns an empty map without querying the DB.
     #[tokio::test]
     #[serial]
     async fn test_find_upload_times_empty_input_returns_empty_map() {
@@ -253,7 +244,6 @@ mod tests {
         assert!(found.is_empty());
     }
 
-    /// `find_upload_times` propagates a DB error (bare `SQLite` with no schema).
     #[tokio::test]
     async fn test_find_upload_times_propagates_db_error() {
         let db_without_schema = sea_orm::Database::connect("sqlite::memory:")
