@@ -402,47 +402,36 @@ mod tests {
     /// `run()` propagates a DB error from the atomic `insert()` attempt when
     /// the failure is a genuine (non-unique-constraint) error.
     ///
-    /// We create a `SQLite` DB where `package_approvals` exists, but a BEFORE
-    /// INSERT trigger raises a non-constraint `RAISE(ABORT, ...)` error so the
-    /// insert fails for a reason `sql_err()` does not classify as a unique
-    /// violation, and the error must propagate rather than be swallowed.
+    /// We give `run()` a `package_approvals` table that exists but is opened
+    /// read-only (via the real migration's own schema builder, then reopened
+    /// read-only), so the insert genuinely fails with a non-constraint
+    /// "attempt to write a readonly database" error — a reason `sql_err()`
+    /// does not classify as a unique violation — and the error must
+    /// propagate rather than be swallowed.
     #[tokio::test]
     #[serial]
     async fn test_run_propagates_db_error_from_insert() {
-        use sea_orm::{ConnectionTrait, Statement};
+        use migration::MigrationTrait;
 
         let boot: BootResult = boot_test::<App>().await.expect("boot failed");
         let mut ctx = boot.app_context.clone();
 
-        let db = sea_orm::Database::connect("sqlite::memory:")
+        let path = std::env::temp_dir().join(format!(
+            "depwarden-test-approve-insert-error-{}.sqlite",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let path = path.display();
+        let rw = sea_orm::Database::connect(format!("sqlite://{path}?mode=rwc"))
             .await
-            .expect("in-memory SQLite failed");
-
-        db.execute(Statement::from_string(
-            sea_orm::DatabaseBackend::Sqlite,
-            "CREATE TABLE package_approvals (
-                id          INTEGER PRIMARY KEY AUTOINCREMENT,
-                package     TEXT    NOT NULL,
-                version     TEXT    NOT NULL,
-                approved_by TEXT    NOT NULL,
-                approved_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                note        TEXT
-            )"
-            .to_string(),
-        ))
-        .await
-        .expect("CREATE TABLE failed");
-
-        db.execute(Statement::from_string(
-            sea_orm::DatabaseBackend::Sqlite,
-            "CREATE TRIGGER block_insert BEFORE INSERT ON package_approvals
-             BEGIN
-                 SELECT RAISE(ABORT, 'insert blocked by test trigger');
-             END"
-            .to_string(),
-        ))
-        .await
-        .expect("CREATE TRIGGER failed");
+            .expect("open read-write SQLite failed");
+        migration::m20240101_000002_create_package_approvals::Migration
+            .up(&migration::SchemaManager::new(&rw))
+            .await
+            .expect("migration failed");
+        drop(rw);
+        let db = sea_orm::Database::connect(format!("sqlite://{path}?mode=ro"))
+            .await
+            .expect("reopen read-only SQLite failed");
 
         ctx.db = db;
 

@@ -114,6 +114,15 @@ hooks = [
     verbose = true
   },
   {
+    id = "no-raw-sql",
+    name = "no raw SQL",
+    entry = "just no-raw-sql",
+    language = "system",
+    pass_filenames = false,
+    types = ["rust"],
+    verbose = true
+  },
+  {
     id = "no-clippy-lint-carveout",
     name = "no clippy lint carve-outs in Cargo.toml",
     entry = "just no-clippy-lint-carveout",

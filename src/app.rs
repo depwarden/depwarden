@@ -293,24 +293,24 @@ mod tests {
     #[tokio::test]
     #[serial]
     async fn after_context_propagates_jwt_secret_resolution_failure() {
-        use sea_orm::ConnectionTrait;
+        use migration::MigrationTrait;
 
-        let db = sea_orm::Database::connect("sqlite::memory:")
+        let path = std::env::temp_dir().join(format!(
+            "depwarden-test-app-secret-{}.sqlite",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let path = path.display();
+        let rw = sea_orm::Database::connect(format!("sqlite://{path}?mode=rwc"))
             .await
-            .expect("in-memory SQLite failed");
-        db.execute_unprepared(
-            "CREATE TABLE app_secret (
-                id INTEGER PRIMARY KEY,
-                jwt_secret TEXT NOT NULL,
-                created_at DATETIME NOT NULL
-            );
-            CREATE TRIGGER block_app_secret_insert BEFORE INSERT ON app_secret
-            BEGIN
-                SELECT RAISE(ABORT, 'insert blocked');
-            END;",
-        )
-        .await
-        .expect("create schema failed");
+            .expect("open read-write SQLite failed");
+        migration::m20240101_000003_create_app_secret::Migration
+            .up(&migration::SchemaManager::new(&rw))
+            .await
+            .expect("migration failed");
+        drop(rw);
+        let db = sea_orm::Database::connect(format!("sqlite://{path}?mode=ro"))
+            .await
+            .expect("reopen read-only SQLite failed");
 
         let boot = boot_test::<App>().await.expect("boot failed");
         let mut ctx = boot.app_context.clone();

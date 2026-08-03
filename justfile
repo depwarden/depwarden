@@ -100,6 +100,25 @@ no-clippy-lint-carveout:
       exit 1
     fi
 
+# Forbid raw/hand-written SQL in src/tests (including tests) — force DB errors
+# via real schema (a bare or partial-migration in-memory DB), a genuine
+# constraint violation, or a read-only-reopened connection instead. No
+# exemption for tests: a raw SQL string bypasses SeaORM's typed query builder
+# and drifts from the tracked migrations, which is exactly the risk this
+# forbids. migration/src/ and _entities/ are boilerplate/generated (same
+# CodeScene-exclusion convention as CLAUDE.md) and use the ORM's own schema
+# builder anyway, not hand-written SQL strings.
+no-raw-sql:
+    #!/usr/bin/env bash
+    set -uo pipefail
+    pat='execute_unprepared[[:space:]]*\(|Statement::from_string[[:space:]]*\(|Statement::from_sql_and_values[[:space:]]*\(|\.execute[[:space:]]*\([[:space:]]*Statement'
+    hits=$(git ls-files -z '*.rs' | grep -zvE '^(src/models/_entities/|migration/src/)' | xargs -0 -r grep -zHnE "$pat" | tr '\0' '\n' || true)
+    if [ -n "$hits" ]; then
+      echo "$hits" >&2
+      echo "error: raw SQL is forbidden (including in tests) — force DB errors via real schema (bare/partial migrations), a genuine constraint violation, or a read-only-reopened connection instead." >&2
+      exit 1
+    fi
+
 # Fail if any clippy.toml or .clippy.toml exists, tracked or not (clippy reads either
 # name either way; clippy config belongs in Cargo.toml [workspace.lints])
 no-banned-files:
@@ -167,7 +186,7 @@ health *FILES:
     fi
 
 # Run everything: fmt, lint, health, test
-check: fmt-check no-clippy-allow no-clippy-lint-carveout no-banned-files lint health test
+check: fmt-check no-clippy-allow no-clippy-lint-carveout no-banned-files no-raw-sql lint health test
 
 # ── Build ──────────────────────────────────────────────────────────────────────
 

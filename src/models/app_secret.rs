@@ -1,5 +1,6 @@
 pub use crate::models::_entities::app_secret::*;
-use sea_orm::{ActiveModelTrait, ActiveValue::Set, ConnectionTrait, EntityTrait};
+use migration::{m20240101_000003_create_app_secret, MigrationTrait, SchemaManager};
+use sea_orm::{ActiveModelTrait, ActiveValue::Set, EntityTrait};
 
 const SINGLETON_ID: i32 = 1;
 
@@ -8,13 +9,14 @@ const SINGLETON_ID: i32 = 1;
 /// signed before a restart stay valid). Only called when no usable secret was
 /// configured — an explicit, strong `JWT_SECRET` is always left untouched.
 ///
-/// Ensures its own table exists first (`CREATE TABLE IF NOT EXISTS`, matching
-/// the tracked migration's schema exactly) rather than relying on
-/// `auto_migrate` having already run: `Hooks::after_context` — where this is
-/// called from — runs *before* Loco applies migrations during boot. Scoped to
-/// just this one table rather than running the full migrator, so an operator
-/// who has deliberately disabled `auto_migrate` doesn't have unrelated
-/// migrations sprung on them as a side effect of resolving a JWT secret.
+/// Ensures its own table exists first, via the tracked migration's own `up`
+/// (the same `CREATE TABLE IF NOT EXISTS` it always runs — no schema defined
+/// twice), rather than relying on `auto_migrate` having already run:
+/// `Hooks::after_context` — where this is called from — runs *before* Loco
+/// applies migrations during boot. Invoking just this one migration directly,
+/// rather than the full migrator, means an operator who has deliberately
+/// disabled `auto_migrate` doesn't have unrelated migrations sprung on them as
+/// a side effect of resolving a JWT secret.
 ///
 /// # Errors
 ///
@@ -26,14 +28,9 @@ const SINGLETON_ID: i32 = 1;
 pub async fn get_or_create_jwt_secret(
     db: &sea_orm::DatabaseConnection,
 ) -> Result<String, sea_orm::DbErr> {
-    db.execute_unprepared(
-        "CREATE TABLE IF NOT EXISTS app_secret (
-            id INTEGER PRIMARY KEY,
-            jwt_secret TEXT NOT NULL,
-            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-        );",
-    )
-    .await?;
+    m20240101_000003_create_app_secret::Migration
+        .up(&SchemaManager::new(db))
+        .await?;
 
     if let Some(existing) = Entity::find_by_id(SINGLETON_ID).one(db).await? {
         return Ok(existing.jwt_secret);
@@ -85,8 +82,33 @@ fn generate_secret() -> String {
 mod tests {
     use super::*;
     use loco_rs::{boot::BootResult, testing::prelude::boot_test};
-    use sea_orm::{ConnectionTrait, DatabaseConnection};
+    use sea_orm::DatabaseConnection;
     use serial_test::serial;
+
+    /// Applies the real `app_secret` migration (the ORM's own schema
+    /// builder — no hand-written SQL) against a fresh temp-file `SQLite` DB,
+    /// then reopens it read-only: `SELECT`s still succeed, but any write
+    /// (e.g. the singleton-row `INSERT`) genuinely fails, without needing an
+    /// artificial trigger to force it.
+    async fn read_only_db_with_app_secret_schema() -> DatabaseConnection {
+        let path = std::env::temp_dir().join(format!(
+            "depwarden-test-app-secret-{}.sqlite",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let path = path.display();
+        let rw = sea_orm::Database::connect(format!("sqlite://{path}?mode=rwc"))
+            .await
+            .expect("open read-write SQLite failed");
+        m20240101_000003_create_app_secret::Migration
+            .up(&SchemaManager::new(&rw))
+            .await
+            .expect("migration failed");
+        drop(rw);
+
+        sea_orm::Database::connect(format!("sqlite://{path}?mode=ro"))
+            .await
+            .expect("reopen read-only SQLite failed")
+    }
 
     #[tokio::test]
     #[serial]
@@ -109,29 +131,9 @@ mod tests {
         assert_eq!(first, second, "the secret must survive across calls");
     }
 
-    async fn db_with_insert_abort() -> DatabaseConnection {
-        let db = sea_orm::Database::connect("sqlite::memory:")
-            .await
-            .expect("in-memory SQLite failed");
-        db.execute_unprepared(
-            "CREATE TABLE app_secret (
-                id INTEGER PRIMARY KEY,
-                jwt_secret TEXT NOT NULL,
-                created_at DATETIME NOT NULL
-            );
-            CREATE TRIGGER block_app_secret_insert BEFORE INSERT ON app_secret
-            BEGIN
-                SELECT RAISE(ABORT, 'insert blocked');
-            END;",
-        )
-        .await
-        .expect("create schema failed");
-        db
-    }
-
     #[tokio::test]
     async fn get_or_create_jwt_secret_propagates_insert_error() {
-        let db = db_with_insert_abort().await;
+        let db = read_only_db_with_app_secret_schema().await;
 
         let result = get_or_create_jwt_secret(&db).await;
 
@@ -150,18 +152,17 @@ mod tests {
     /// then asserts recovery returns the winner's row instead of erroring.
     #[tokio::test]
     async fn insert_or_recover_from_race_returns_the_winners_row() {
-        let db = sea_orm::Database::connect("sqlite::memory:")
+        let path = std::env::temp_dir().join(format!(
+            "depwarden-test-app-secret-race-{}.sqlite",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let db = sea_orm::Database::connect(format!("sqlite://{}?mode=rwc", path.display()))
             .await
-            .expect("in-memory SQLite failed");
-        db.execute_unprepared(
-            "CREATE TABLE app_secret (
-                id INTEGER PRIMARY KEY,
-                jwt_secret TEXT NOT NULL,
-                created_at DATETIME NOT NULL
-            );",
-        )
-        .await
-        .expect("create schema failed");
+            .expect("open read-write SQLite failed");
+        m20240101_000003_create_app_secret::Migration
+            .up(&SchemaManager::new(&db))
+            .await
+            .expect("migration failed");
         ActiveModel {
             id: Set(SINGLETON_ID),
             jwt_secret: Set(WINNING_ROW_SECRET.to_string()),

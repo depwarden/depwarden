@@ -243,6 +243,7 @@ mod tests {
         pypi::PackageFile,
     };
     use loco_rs::testing::prelude::boot_test;
+    use migration::MigrationTrait;
     use serial_test::serial;
 
     /// `(package, delay_days, versions, approvals, files, expected_count)`.
@@ -490,44 +491,46 @@ mod tests {
             .expect("failed to open in-memory SQLite")
     }
 
+    /// A `package_versions`-only schema (via the real migration's own schema
+    /// builder — no hand-written SQL), so `find_upload_times` succeeds but a
+    /// query against the still-absent `package_approvals` fails.
     async fn db_with_versions_only() -> DatabaseConnection {
-        use sea_orm::ConnectionTrait;
         let db = bare_db().await;
-        db.execute_unprepared(
-            "CREATE TABLE package_versions (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                package TEXT NOT NULL,
-                version TEXT NOT NULL,
-                uploaded_at DATETIME NOT NULL,
-                created_at DATETIME NOT NULL,
-                UNIQUE(package, version)
-            )",
-        )
-        .await
-        .expect("create table failed");
+        migration::m20240101_000001_create_package_versions::Migration
+            .up(&migration::SchemaManager::new(&db))
+            .await
+            .expect("migration failed");
         db
     }
 
+    /// Applies the real `package_versions` + `package_approvals` migrations
+    /// against a fresh temp-file `SQLite` DB, then reopens it read-only:
+    /// `SELECT`s (e.g. `find_approved`) still succeed, but any write (e.g.
+    /// caching a fetched upload time) genuinely fails, without needing an
+    /// artificial trigger to force it.
     async fn db_with_insert_abort() -> DatabaseConnection {
-        use sea_orm::ConnectionTrait;
-        let db = db_with_versions_only().await;
-        db.execute_unprepared(
-            "CREATE TABLE package_approvals (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                package TEXT NOT NULL,
-                version TEXT NOT NULL,
-                approved_by TEXT NOT NULL,
-                approved_at DATETIME NOT NULL,
-                note TEXT,
-                UNIQUE(package, version)
-            );
-            CREATE TRIGGER block_version_insert BEFORE INSERT ON package_versions
-            BEGIN
-                SELECT RAISE(ABORT, 'insert blocked');
-            END;",
-        )
-        .await
-        .expect("create schema failed");
+        let path = std::env::temp_dir().join(format!(
+            "depwarden-test-filter-insert-abort-{}.sqlite",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let path = path.display();
+        let rw = sea_orm::Database::connect(format!("sqlite://{path}?mode=rwc"))
+            .await
+            .expect("open read-write SQLite failed");
+        let manager = migration::SchemaManager::new(&rw);
+        migration::m20240101_000001_create_package_versions::Migration
+            .up(&manager)
+            .await
+            .expect("package_versions migration failed");
+        migration::m20240101_000002_create_package_approvals::Migration
+            .up(&manager)
+            .await
+            .expect("package_approvals migration failed");
+        drop(rw);
+
+        let db = sea_orm::Database::connect(format!("sqlite://{path}?mode=ro"))
+            .await
+            .expect("reopen read-only SQLite failed");
         db
     }
 

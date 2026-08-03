@@ -435,30 +435,18 @@ mod tests {
 
     #[tokio::test]
     async fn test_pending_versions_propagates_approvals_db_error() {
-        use sea_orm::ConnectionTrait;
+        use migration::MigrationTrait;
 
         let db = sea_orm::Database::connect("sqlite::memory:")
             .await
             .expect("in-memory SQLite failed");
-
-        db.execute_unprepared(
-            "CREATE TABLE package_versions (
-                id          INTEGER PRIMARY KEY AUTOINCREMENT,
-                package     TEXT    NOT NULL,
-                version     TEXT    NOT NULL,
-                uploaded_at TEXT    NOT NULL,
-                created_at  TEXT    NOT NULL DEFAULT (datetime('now'))
-            )",
-        )
-        .await
-        .expect("create table failed");
-
-        db.execute_unprepared(
-            "INSERT INTO package_versions (package, version, uploaded_at, created_at)
-             VALUES ('test-pkg', '1.0.0', datetime('now'), datetime('now'))",
-        )
-        .await
-        .expect("insert failed");
+        migration::m20240101_000001_create_package_versions::Migration
+            .up(&migration::SchemaManager::new(&db))
+            .await
+            .expect("migration failed");
+        crate::models::package_versions::insert(&db, "test-pkg", "1.0.0", days_ago(0))
+            .await
+            .expect("insert failed");
 
         let result = pending_versions(&db, 7).await;
         assert!(

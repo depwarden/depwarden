@@ -1,8 +1,8 @@
-pub use sea_orm_migration::prelude::{async_trait, MigrationTrait, MigratorTrait};
+pub use sea_orm_migration::prelude::{async_trait, MigrationTrait, MigratorTrait, SchemaManager};
 
-mod m20240101_000001_create_package_versions;
-mod m20240101_000002_create_package_approvals;
-mod m20240101_000003_create_app_secret;
+pub mod m20240101_000001_create_package_versions;
+pub mod m20240101_000002_create_package_approvals;
+pub mod m20240101_000003_create_app_secret;
 
 pub struct Migrator;
 
