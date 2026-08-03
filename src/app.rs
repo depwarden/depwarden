@@ -1,6 +1,7 @@
 use crate::{
     config::Settings,
     controllers::simple::{package_index, root_index, HttpClient},
+    models::app_secret,
 };
 use async_trait::async_trait;
 use axum::{routing::get, Router as AxumRouter};
@@ -30,51 +31,37 @@ const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 const MINIMUM_JWT_SECRET_LENGTH: usize = 32;
 
-const MISSING_JWT_SECRET_BODY: &str = concat!(
-    "\n",
-    "  In production the server signs authentication tokens with this key.\n",
-    "  Starting with an empty or placeholder secret would let anyone forge\n",
-    "  tokens, so boot is aborted.\n",
-    "\n",
-    "  Set a strong, random value before starting, e.g.:\n",
-    "\n",
-    "      export JWT_SECRET=\"$(openssl rand -hex 32)\"\n",
-    "\n",
-    "  Under Docker, pass JWT_SECRET via the environment or a .env file\n",
-    "  next to docker-compose.yml.\n",
-);
-
-/// Operator-facing banner shown when a production deployment has no usable
-/// signing secret. Printed via `Display` from `main`, so the failure reads as
-/// actionable guidance rather than a debug stack trace.
-fn missing_jwt_secret_message(reason: &str) -> String {
-    format!(
-        "\n──────────────────────────────────────────────────────────────────────\n  Refusing to start: {reason}\n──────────────────────────────────────────────────────────────────────\n{MISSING_JWT_SECRET_BODY}"
-    )
-}
-
 impl App {
-    /// Guards a production boot against a missing or placeholder signing secret.
+    /// Returns `true` if `secret` is present, not a `changeme…` placeholder,
+    /// and at least `MINIMUM_JWT_SECRET_LENGTH` characters long.
+    fn is_usable_jwt_secret(secret: &str) -> bool {
+        let secret = secret.trim();
+        !secret.is_empty()
+            && !secret.starts_with("changeme")
+            && secret.len() >= MINIMUM_JWT_SECRET_LENGTH
+    }
+
+    /// Resolves the JWT signing secret to use, in every environment.
     ///
-    /// Returns an error whose message is safe to show operators when the secret
-    /// is absent, blank, a `changeme…` placeholder, or shorter than
-    /// `MINIMUM_JWT_SECRET_LENGTH`. Non-production environments always pass,
-    /// keeping their built-in development defaults.
-    fn check_jwt_secret(environment: &Environment, secret: Option<&str>) -> Result<()> {
-        if *environment != Environment::Production {
-            return Ok(());
+    /// An explicit, strong `configured` secret is kept as-is. Otherwise a
+    /// secret is generated and persisted in the `app_secret` table (see
+    /// [`app_secret::get_or_create_jwt_secret`]), so operators never need to
+    /// set `JWT_SECRET` at all, yet restarts keep signing with the same key.
+    ///
+    /// # Errors
+    ///
+    /// Returns the `SeaORM` `DbErr` (wrapped) if generating/persisting a new
+    /// secret fails.
+    async fn resolve_jwt_secret(
+        configured: Option<&str>,
+        db: &sea_orm::DatabaseConnection,
+    ) -> Result<String> {
+        if let Some(secret) = configured.filter(|s| Self::is_usable_jwt_secret(s)) {
+            return Ok(secret.to_owned());
         }
-        let secret = secret.unwrap_or_default().trim();
-        let reason = if secret.is_empty() {
-            "JWT_SECRET is not set."
-        } else if secret.starts_with("changeme") {
-            "JWT_SECRET is still set to its placeholder value."
-        } else if secret.len() < MINIMUM_JWT_SECRET_LENGTH {
-            "JWT_SECRET is too short."
-        } else {
-            return Ok(());
-        };
-        Err(Error::Message(missing_jwt_secret_message(reason)))
+        app_secret::get_or_create_jwt_secret(db)
+            .await
+            .map_err(|e| Error::Message(format!("failed to resolve JWT signing secret: {e}")))
     }
 
     fn upstream_client_builder() -> reqwest::ClientBuilder {
@@ -116,14 +103,19 @@ impl Hooks for App {
     }
 
     async fn after_context(ctx: AppContext) -> Result<AppContext> {
-        Self::check_jwt_secret(
-            &ctx.environment,
-            ctx.config
-                .auth
-                .as_ref()
-                .and_then(|auth| auth.jwt.as_ref())
-                .map(|jwt| jwt.secret.as_str()),
-        )?;
+        let mut ctx = ctx;
+        let configured_jwt_secret = ctx
+            .config
+            .auth
+            .as_ref()
+            .and_then(|auth| auth.jwt.as_ref())
+            .map(|jwt| jwt.secret.clone());
+        if let Some(configured) = configured_jwt_secret {
+            let resolved = Self::resolve_jwt_secret(Some(&configured), &ctx.db).await?;
+            if let Some(jwt) = ctx.config.auth.as_mut().and_then(|auth| auth.jwt.as_mut()) {
+                jwt.secret = resolved;
+            }
+        }
         let settings = Settings::from_json(ctx.config.settings.as_ref())
             .map_err(|e| Error::Message(format!("invalid proxy settings: {e}")))?;
         ctx.shared_store.insert(settings.proxy);
@@ -227,47 +219,112 @@ mod tests {
         );
     }
 
-    /// Non-production environments never require a configured JWT secret — they
-    /// keep their convenient built-in development defaults.
+    /// A missing, blank, placeholder, or too-short secret is not usable;
+    /// anything else long enough and non-placeholder is.
     #[test]
-    fn check_jwt_secret_allows_non_production() {
-        assert!(App::check_jwt_secret(&Environment::Development, None).is_ok());
-        assert!(App::check_jwt_secret(&Environment::Test, Some("")).is_ok());
+    fn is_usable_jwt_secret_rejects_weak_values() {
+        assert!(!App::is_usable_jwt_secret(""));
+        assert!(!App::is_usable_jwt_secret("   "));
+        assert!(!App::is_usable_jwt_secret("changeme-really"));
+        assert!(!App::is_usable_jwt_secret("too-short"));
+        assert!(App::is_usable_jwt_secret(
+            "k7Qz-not-a-default-and-long-enough-secret"
+        ));
     }
 
-    /// A production deployment with a strong, non-placeholder secret is accepted.
-    #[test]
-    fn check_jwt_secret_accepts_real_production_secret() {
-        assert!(App::check_jwt_secret(
-            &Environment::Production,
-            Some("k7Qz-not-a-default-and-long-enough-secret")
-        )
-        .is_ok());
+    /// An explicit, strong configured secret is kept as-is — no DB lookup
+    /// needed (a schemaless in-memory DB would error if one were attempted).
+    #[tokio::test]
+    async fn resolve_jwt_secret_keeps_a_strong_configured_secret() {
+        let db = sea_orm::Database::connect("sqlite::memory:")
+            .await
+            .expect("in-memory SQLite failed");
+        let strong = "k7Qz-not-a-default-and-long-enough-secret";
+
+        let resolved = App::resolve_jwt_secret(Some(strong), &db)
+            .await
+            .expect("resolving a strong secret must not fail");
+
+        assert_eq!(resolved, strong);
     }
 
-    /// Missing, blank, or placeholder secrets abort a production boot.
-    #[test]
-    fn check_jwt_secret_rejects_weak_production_secret() {
-        assert!(App::check_jwt_secret(&Environment::Production, None).is_err());
-        assert!(App::check_jwt_secret(&Environment::Production, Some("   ")).is_err());
-        assert!(App::check_jwt_secret(&Environment::Production, Some("changeme-really")).is_err());
-        assert!(App::check_jwt_secret(&Environment::Production, Some("too-short")).is_err());
-    }
-
-    /// `after_context` refuses to boot a production context whose JWT secret is
-    /// absent, surfacing the guard as an error rather than starting insecurely.
+    /// A weak/missing configured secret falls back to the DB-generated one,
+    /// in every environment — not just production.
     #[tokio::test]
     #[serial]
-    async fn after_context_rejects_missing_production_jwt_secret() {
+    async fn after_context_resolves_weak_jwt_secret_via_db_in_every_environment() {
+        for environment in [Environment::Development, Environment::Test] {
+            let boot = boot_test::<App>().await.expect("boot failed");
+            let mut ctx = boot.app_context.clone();
+            ctx.environment = environment;
+
+            let ctx = App::after_context(ctx).await.expect("after_context failed");
+
+            let secret = ctx
+                .config
+                .auth
+                .as_ref()
+                .and_then(|auth| auth.jwt.as_ref())
+                .map(|jwt| jwt.secret.as_str())
+                .expect("jwt config must still be present");
+            assert!(
+                App::is_usable_jwt_secret(secret),
+                "resolved secret must be usable, got: {secret:?}"
+            );
+        }
+    }
+
+    /// No configured `auth.jwt` block at all means there is nothing to
+    /// resolve — `after_context` must not error or invent one.
+    #[tokio::test]
+    #[serial]
+    async fn after_context_skips_resolution_when_no_jwt_configured() {
         let boot = boot_test::<App>().await.expect("boot failed");
         let mut ctx = boot.app_context.clone();
-        ctx.environment = Environment::Production;
         ctx.config.auth = None;
 
+        let ctx = App::after_context(ctx).await.expect("after_context failed");
+
+        assert!(ctx.config.auth.is_none());
+    }
+
+    /// A DB failure while resolving the secret aborts boot with a clear error,
+    /// rather than starting with no usable signing key.
+    #[tokio::test]
+    #[serial]
+    async fn after_context_propagates_jwt_secret_resolution_failure() {
+        use sea_orm::ConnectionTrait;
+
+        let db = sea_orm::Database::connect("sqlite::memory:")
+            .await
+            .expect("in-memory SQLite failed");
+        db.execute_unprepared(
+            "CREATE TABLE app_secret (
+                id INTEGER PRIMARY KEY,
+                jwt_secret TEXT NOT NULL,
+                created_at DATETIME NOT NULL
+            );
+            CREATE TRIGGER block_app_secret_insert BEFORE INSERT ON app_secret
+            BEGIN
+                SELECT RAISE(ABORT, 'insert blocked');
+            END;",
+        )
+        .await
+        .expect("create schema failed");
+
+        let boot = boot_test::<App>().await.expect("boot failed");
+        let mut ctx = boot.app_context.clone();
+        let force_db_path_instead_of_already_resolved_secret = "changeme";
+        if let Some(jwt) = ctx.config.auth.as_mut().and_then(|auth| auth.jwt.as_mut()) {
+            jwt.secret = force_db_path_instead_of_already_resolved_secret.to_string();
+        }
+        ctx.db = db;
+
         let result = App::after_context(ctx).await;
+
         assert!(
             result.is_err(),
-            "missing production JWT secret must abort boot"
+            "a DB failure resolving the JWT secret must abort boot"
         );
     }
 

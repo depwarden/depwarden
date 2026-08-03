@@ -150,9 +150,11 @@ async fn resolve_approved(
     let mut result = HashMap::with_capacity(versions.len());
     for version in versions {
         let approved = approved_set.contains(version)
-            || upload_times
-                .get(version)
-                .is_some_and(|&uploaded_at| uploaded_at + delay <= now);
+            || upload_times.get(version).is_some_and(|&uploaded_at| {
+                uploaded_at
+                    .checked_add_signed(delay)
+                    .is_some_and(|deadline| deadline <= now)
+            });
         result.insert(version.clone(), approved);
     }
 
@@ -751,6 +753,24 @@ mod tests {
             let want: Vec<String> = expected.iter().map(|&v| v.to_owned()).collect();
             assert_eq!(result, want, "[{package}] unexpected approved set");
         }
+    }
+
+    /// A `delay_days` large enough that `uploaded_at + delay` overflows
+    /// `NaiveDateTime`'s representable range must block the version rather
+    /// than panic — the deadline is unrepresentable, so it can't have passed.
+    #[tokio::test]
+    #[serial]
+    async fn filter_index_blocks_on_delay_overflow_instead_of_panicking() {
+        let fx = booted(u32::MAX, "http://unused.invalid", "overflow-pkg").await;
+        fx.seed(&[("1.0.0", 3650)], &[]).await;
+
+        let result = fx.filter(&["overflow-pkg-1.0.0.tar.gz"]).await;
+
+        assert_eq!(
+            result.files.len(),
+            0,
+            "an unrepresentable deadline must not be treated as approved"
+        );
     }
 
     #[tokio::test]

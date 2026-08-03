@@ -380,7 +380,11 @@ fn parse_html_simple_index(body: &str, base: &Url) -> SimpleIndex {
             let href = element.value().attr("href")?;
             let url = resolve_href(base, href);
             let path_without_fragment = href.split('#').next().unwrap_or(href);
-            let filename = path_without_fragment
+            let path_without_query = path_without_fragment
+                .split('?')
+                .next()
+                .unwrap_or(path_without_fragment);
+            let filename = path_without_query
                 .split('/')
                 .next_back()
                 .unwrap_or("")
@@ -483,6 +487,7 @@ mod tests {
 <a>no href at all</a>
 <a href="/packages/">directory link</a>
 <a href="/packages/old-1.0.0.tar.gz">old-1.0.0.tar.gz</a>
+<a href="/packages/signed-1.2.3.tar.gz?sig=abcdef&expires=123#sha256=deadbeef">signed-1.2.3.tar.gz</a>
 </body></html>"#;
 
         let base = Url::parse("https://pypi.org/simple/requests/").unwrap();
@@ -507,6 +512,13 @@ mod tests {
                 requires_python: None,
                 yanked: false,
                 hashes: HashMap::new(),
+            },
+            PackageFile {
+                filename: "signed-1.2.3.tar.gz".to_string(),
+                url: "https://pypi.org/packages/signed-1.2.3.tar.gz?sig=abcdef&expires=123#sha256=deadbeef".to_string(),
+                requires_python: None,
+                yanked: false,
+                hashes: HashMap::from([("sha256".to_string(), "deadbeef".to_string())]),
             },
         ];
         assert_eq!(parse_html_simple_index(html, &base).files, expected);
