@@ -1,0 +1,42 @@
+src/filter.rs
+  s_93d070f6206b55::t_6a4469655d9c77 246
+  s_93d070f6206b55::t_df4a43bb695e82 494-496,499-502,506-510,512-533
+src/tasks/list_pending.rs
+  s_93d070f6206b55::t_e90b6dbafb083f 438,443-449
+prek.toml
+  s_93d070f6206b55::t_21b1bdbe81eb8b 117-124
+  s_93d070f6206b55::t_c890d2a499b1d2 116
+migration/src/lib.rs
+  s_93d070f6206b55::t_f7662582361e10 1
+  s_93d070f6206b55::t_60da8031cac854 3-5
+justfile
+  s_93d070f6206b55::t_139abf0faf3a4d 103-110
+  s_93d070f6206b55::t_dd11d24ee5c8aa 189
+  s_93d070f6206b55::t_18ee419ee18c27 115
+  s_93d070f6206b55::t_2f387c440923c4 111-114,116-121
+src/app.rs
+  s_93d070f6206b55::t_a10f3cfc2bdd8b 296,298-303,305-313
+src/tasks/approve.rs
+  s_93d070f6206b55::t_980a999e2f43d2 405-410,414,419-424,426-434
+src/models/app_secret.rs
+  s_93d070f6206b55::t_3d7cbea8545200 136,155-159,161-165
+  s_93d070f6206b55::t_f85d32d62c03e8 85,88-111
+  s_93d070f6206b55::t_a5da6673c78ace 2-3,12-19,31-33
+  s_93d070f6206b55::t_4c3f81d1de1b3c 112
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "f3ccd9789d2cd64ad3471c8dc745c62c61712cdd",
+  "prompts": {},
+  "sessions": {
+    "s_93d070f6206b55": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9894bb37-a2c8-41a6-adf6-0b2c27ee3651",
+        "model": "claude-sonnet-5"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    }
+  }
+}
