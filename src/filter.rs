@@ -246,7 +246,7 @@ mod tests {
     use migration::MigrationTrait;
     use serial_test::serial;
 
-    type FilterDbCasePackageDelayVersionsApprovalsFilesExpectedCount = (
+    type FilterDbCase = (
         &'static str,
         u32,
         &'static [(&'static str, i64)],
@@ -563,8 +563,7 @@ mod tests {
     /// a-blocked-version stripped, `delay_days = 0`, the empty-index early
     /// return, and unknown-format passthrough. Distinct packages avoid row
     /// collisions in the single shared test DB.
-    fn filter_index_db_cases_data(
-    ) -> &'static [FilterDbCasePackageDelayVersionsApprovalsFilesExpectedCount] {
+    fn filter_index_db_cases_data() -> &'static [FilterDbCase] {
         &[
             (
                 "fic-requests",
