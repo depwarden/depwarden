@@ -507,11 +507,9 @@ mod tests {
     /// `SELECT`s (e.g. `find_approved`) still succeed, but any write (e.g.
     /// caching a fetched upload time) genuinely fails, without needing an
     /// artificial trigger to force it.
-    async fn db_with_insert_abort() -> DatabaseConnection {
-        let path = std::env::temp_dir().join(format!(
-            "depwarden-test-filter-insert-abort-{}.sqlite",
-            uuid::Uuid::new_v4().simple()
-        ));
+    async fn db_with_insert_abort() -> (DatabaseConnection, crate::test_support::TempSqliteFile) {
+        let path = crate::test_support::temp_sqlite_path("filter-insert-abort");
+        let guard = crate::test_support::TempSqliteFile(path.clone());
         let path = path.display();
         let rw = sea_orm::Database::connect(format!("sqlite://{path}?mode=rwc"))
             .await
@@ -530,7 +528,7 @@ mod tests {
         let db = sea_orm::Database::connect(format!("sqlite://{path}?mode=ro"))
             .await
             .expect("reopen read-only SQLite failed");
-        db
+        (db, guard)
     }
 
     /// A failed cache insert of a freshly-fetched upload time is swallowed: the
@@ -545,7 +543,8 @@ mod tests {
             &pypi_json_body(&[("1.0.0", 10)]),
         )
         .await;
-        let fx = wrap(db_with_insert_abort().await, &server.url(), "insfail-pkg");
+        let (db, _guard) = db_with_insert_abort().await;
+        let fx = wrap(db, &server.url(), "insfail-pkg");
 
         let approved = fx.approved(&["1.0.0"]).await;
         mock.assert_async().await;
