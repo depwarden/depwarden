@@ -1,0 +1,20 @@
+src/tasks/approve.rs
+  s_93d070f6206b55::t_d7d253dc83213c 54-58,75-79
+  s_93d070f6206b55::t_8d79a1aade9ffb 211-234
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "0288457da501a67e91e19a287a79ffd9c302c9be",
+  "prompts": {},
+  "sessions": {
+    "s_93d070f6206b55": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9894bb37-a2c8-41a6-adf6-0b2c27ee3651",
+        "model": "claude-sonnet-5"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    }
+  }
+}
