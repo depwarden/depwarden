@@ -107,7 +107,7 @@ pub async fn find_approved_batch<S: std::hash::BuildHasher>(
     db: &sea_orm::DatabaseConnection,
     versions_by_package: &HashMap<String, Vec<String>, S>,
 ) -> Result<HashMap<String, HashSet<String>>, sea_orm::DbErr> {
-    if versions_by_package.is_empty() {
+    if versions_by_package.values().all(Vec::is_empty) {
         return Ok(HashMap::new());
     }
 
@@ -480,6 +480,20 @@ mod tests {
         let db = schemaless_db().await;
 
         let found = find_approved_batch(&db, &HashMap::new())
+            .await
+            .expect("query failed");
+
+        assert!(found.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_find_approved_batch_all_empty_candidate_lists_returns_empty_map() {
+        let db = schemaless_db().await;
+
+        let mut versions_by_package = HashMap::new();
+        versions_by_package.insert("pkg".to_string(), Vec::new());
+
+        let found = find_approved_batch(&db, &versions_by_package)
             .await
             .expect("query failed");
 

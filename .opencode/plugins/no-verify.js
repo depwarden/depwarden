@@ -26,12 +26,20 @@
 // adjacency `-c core.hooksPath=` (e.g. describing this very guard) is blocked
 // too — fails safe (blocks a legitimate commit, never permits a bypass); a
 // blocked author can rephrase or use the sanctioned `GIT_ALLOW_PROTOCOL=1`.
+// Backslash-newline shell line continuations (e.g. `--no-\` + newline + `verify`)
+// are collapsed before any of the above so a continuation can't split a flag
+// across the regex's literal-token matching. A `bash`/`sh`/`zsh`/`dash -c ...`
+// or `eval ...` wrapper can hide an arbitrary git invocation (including one
+// entirely inside a quoted argument, which the quote-stripping above would
+// otherwise erase the evidence for) — rather than trying to parse into it,
+// any such wrapper mentioning `git` at all fails closed and is blocked
+// outright.
 export const NoVerify = async () => {
   return {
     "tool.execute.before": async (input, output) => {
       if (input.tool !== "bash") return
 
-      const raw = output.args?.command ?? ""
+      const raw = (output.args?.command ?? "").replace(/\\\n/g, "")
       const stripped = raw
         .replace(/(^|\s)"[^"]*"(\s|$)/g, " ") // strip standalone "..." args
         .replace(/(^|\s)'[^']*'(\s|$)/g, " ") // strip standalone '...' args
@@ -42,7 +50,10 @@ export const NoVerify = async () => {
       const bypasses =
         /(^|[^A-Za-z0-9_])git\s[^;&|]*--no-verify/.test(stripped) ||
         /(^|[^A-Za-z0-9_])git\s(?:[^;&|]*\s)?commit\b[^;&|]*\s-[^-mcCF;&|\s]*n/.test(stripped) ||
-        /(^|[^A-Za-z0-9_])git\s[^;&|]*-c\s*["']?core\.hookspath\s*=/i.test(raw)
+        /(^|[^A-Za-z0-9_])git\s[^;&|]*-c\s*["']?core\.hookspath\s*=/i.test(raw) ||
+        ((/(^|[^A-Za-z0-9_])(bash|sh|zsh|dash)\s+-[A-Za-z]*c[A-Za-z]*(\s|$)/.test(raw) ||
+          /(^|[^A-Za-z0-9_])eval(\s|$)/.test(raw)) &&
+          /(^|[^A-Za-z0-9_])git(\s|$)/.test(raw))
 
       if (bypasses) {
         throw new Error(

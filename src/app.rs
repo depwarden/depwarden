@@ -32,26 +32,13 @@ const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MINIMUM_JWT_SECRET_LENGTH: usize = 32;
 
 impl App {
-    /// Returns `true` if `secret` is present, not a `changeme…` placeholder,
-    /// and at least `MINIMUM_JWT_SECRET_LENGTH` characters long.
     fn is_usable_jwt_secret(secret: &str) -> bool {
         let secret = secret.trim();
         !secret.is_empty()
-            && !secret.starts_with("changeme")
+            && !secret.to_ascii_lowercase().starts_with("changeme")
             && secret.len() >= MINIMUM_JWT_SECRET_LENGTH
     }
 
-    /// Resolves the JWT signing secret to use, in every environment.
-    ///
-    /// An explicit, strong `configured` secret is kept as-is. Otherwise a
-    /// secret is generated and persisted in the `app_secret` table (see
-    /// [`app_secret::get_or_create_jwt_secret`]), so operators never need to
-    /// set `JWT_SECRET` at all, yet restarts keep signing with the same key.
-    ///
-    /// # Errors
-    ///
-    /// Returns the `SeaORM` `DbErr` (wrapped) if generating/persisting a new
-    /// secret fails.
     async fn resolve_jwt_secret(
         configured: Option<&str>,
         db: &sea_orm::DatabaseConnection,
@@ -226,6 +213,7 @@ mod tests {
         assert!(!App::is_usable_jwt_secret(""));
         assert!(!App::is_usable_jwt_secret("   "));
         assert!(!App::is_usable_jwt_secret("changeme-really"));
+        assert!(!App::is_usable_jwt_secret("ChangeMe-really-long-enough"));
         assert!(!App::is_usable_jwt_secret("too-short"));
         assert!(App::is_usable_jwt_secret(
             "k7Qz-not-a-default-and-long-enough-secret"

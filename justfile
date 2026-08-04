@@ -175,7 +175,7 @@ health *FILES:
         continue
       fi
       [ "$score" = "null" ] && continue
-      if ! [[ "$score" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+      if ! [[ "$score" =~ ^[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$ ]]; then
         echo "error: 'cs review' returned a non-numeric score for $f: $score (failing closed)." >&2
         fail=1
         continue

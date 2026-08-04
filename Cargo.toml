@@ -69,7 +69,7 @@ features = ["macros", "runtime-tokio-rustls", "sqlx-sqlite"]
 [dependencies.tokio]
 version = "1.45"
 default-features = false
-features = ["rt-multi-thread"]
+features = ["macros", "rt-multi-thread"]
 
 [dev-dependencies]
 axum-test = { version = "17" }
