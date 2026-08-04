@@ -58,9 +58,22 @@ an exhaustive `#[cfg(test)]` block that deliberately exercises error branches (`
 `map_err` closures, `None` arms). **Any new code path must come with a test that covers it**, including
 its failure modes. Common techniques used here to hit error paths:
 
-- Bare in-memory SQLite (`sqlite::memory:` with no schema, or partial schema) to force `DbErr` from SeaORM.
+- Bare in-memory SQLite (`sqlite::memory:` with no schema) to force `DbErr` from SeaORM. For a
+  **partial** schema, invoke one specific migration's `up()` directly via `SchemaManager` (e.g.
+  `migration::m20240101_000001_create_package_versions::Migration.up(&SchemaManager::new(&db))`) —
+  never a raw `CREATE TABLE` string; see the raw-SQL ban below.
 - `mockito` upstream returning 503/404/truncated bodies to exercise HTTP error handling.
-- SQLite triggers (`RAISE(ABORT, ...)`) to make an INSERT fail while a SELECT succeeds.
+- A temp-file SQLite DB, schema applied via the real migration(s)' `up()`, then **reopened
+  read-only** (`sqlite://<path>?mode=ro`) to make a write (e.g. an `INSERT`) fail for real while
+  reads still succeed — used instead of a `CREATE TRIGGER ... RAISE(ABORT, ...)` hack.
+
+**No raw SQL, anywhere, including tests** (`just no-raw-sql`, wired into `just check` and a prek
+pre-commit hook): `execute_unprepared`, `Statement::from_string`, `Statement::from_sql_and_values`,
+and `.execute(Statement...)` are all forbidden outside `src/models/_entities/` (SeaORM-generated)
+and `migration/src/` (boilerplate migrations, using SeaORM's own schema-builder API, not
+hand-written SQL strings). A raw SQL string bypasses the typed query builder and can drift from the
+tracked migrations — exactly the risk this forbids, in test code too. Use the techniques above
+instead.
 
 ## Architecture
 
