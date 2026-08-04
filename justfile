@@ -175,6 +175,11 @@ health *FILES:
         continue
       fi
       [ "$score" = "null" ] && continue
+      if ! [[ "$score" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+        echo "error: 'cs review' returned a non-numeric score for $f: $score (failing closed)." >&2
+        fail=1
+        continue
+      fi
       if awk "BEGIN{exit !($score < 10.0)}"; then
         echo "Code Health $score (< 10.0): $f" >&2
         fail=1
