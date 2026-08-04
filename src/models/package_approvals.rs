@@ -1,7 +1,9 @@
 pub use crate::models::_entities::package_approvals::*;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use sea_orm::{ActiveModelTrait, ActiveValue::Set, ColumnTrait, EntityTrait, QueryFilter};
+use sea_orm::{
+    ActiveModelTrait, ActiveValue::Set, ColumnTrait, Condition, EntityTrait, QueryFilter,
+};
 
 /// The details of a manual approval to insert.
 ///
@@ -84,6 +86,52 @@ pub async fn find_approved(
         .await?;
 
     Ok(rows.into_iter().map(|row| row.version).collect())
+}
+
+/// Batched form of [`find_approved`] for multiple packages in one query.
+///
+/// Builds a single `WHERE (package = p1 AND version IN (...)) OR (package =
+/// p2 AND version IN (...)) OR ...` — each package's versions stay scoped to
+/// that package's own `AND` branch, so a version approved for one package can
+/// never be mistaken for an approval of the same version string under a
+/// different package (no cross-package leakage), exactly as the per-package
+/// [`find_approved`] guarantees, but in one round trip instead of one per
+/// package.
+///
+/// Packages absent from the returned map have no approved versions.
+///
+/// # Errors
+///
+/// Returns the `SeaORM` `DbErr` if the SELECT query fails.
+pub async fn find_approved_batch<S: std::hash::BuildHasher>(
+    db: &sea_orm::DatabaseConnection,
+    versions_by_package: &HashMap<String, Vec<String>, S>,
+) -> Result<HashMap<String, HashSet<String>>, sea_orm::DbErr> {
+    if versions_by_package.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let condition =
+        versions_by_package
+            .iter()
+            .fold(Condition::any(), |condition, (package, versions)| {
+                condition.add(
+                    Condition::all()
+                        .add(Column::Package.eq(package.as_str()))
+                        .add(Column::Version.is_in(versions.iter().cloned())),
+                )
+            });
+
+    let rows = Entity::find().filter(condition).all(db).await?;
+
+    let mut approved_by_package: HashMap<String, HashSet<String>> = HashMap::new();
+    for row in rows {
+        approved_by_package
+            .entry(row.package)
+            .or_default()
+            .insert(row.version);
+    }
+    Ok(approved_by_package)
 }
 
 #[cfg(test)]
@@ -343,11 +391,17 @@ mod tests {
         assert!(found.is_empty());
     }
 
+    /// A bare in-memory `SQLite` DB with no schema — any query against it
+    /// returns a `DbErr`.
+    async fn schemaless_db() -> sea_orm::DatabaseConnection {
+        sea_orm::Database::connect("sqlite::memory:")
+            .await
+            .expect("in-memory SQLite failed")
+    }
+
     #[tokio::test]
     async fn test_find_approved_propagates_db_error() {
-        let db = sea_orm::Database::connect("sqlite::memory:")
-            .await
-            .expect("in-memory SQLite failed");
+        let db = schemaless_db().await;
 
         let versions = vec!["1.0.0".to_string()];
         let result = find_approved(&db, "pkg", &versions).await;
@@ -355,6 +409,95 @@ mod tests {
         assert!(
             result.is_err(),
             "DB error must propagate from find_approved"
+        );
+    }
+
+    /// `find_approved_batch` resolves several packages in one query and, in
+    /// particular, must not leak a same-version approval across packages:
+    /// `pandas` and `polars` both have a `2.1.0` row here, but only `pandas`
+    /// is approved at that version.
+    #[tokio::test]
+    #[serial]
+    async fn test_find_approved_batch_returns_per_package_subset_without_leakage() {
+        let boot: BootResult = boot_test::<App>().await.expect("boot failed");
+        let db = &boot.app_context.db;
+
+        for case in [
+            NewApproval {
+                package: "pandas",
+                version: "2.1.0",
+                approved_by: "alice",
+                note: None,
+            },
+            NewApproval {
+                package: "pandas",
+                version: "2.2.0",
+                approved_by: "bob",
+                note: None,
+            },
+            NewApproval {
+                package: "polars",
+                version: "2.3.0",
+                approved_by: "carol",
+                note: None,
+            },
+        ] {
+            insert(db, case).await.expect("insert failed");
+        }
+
+        let mut versions_by_package = HashMap::new();
+        versions_by_package.insert(
+            "pandas".to_string(),
+            vec!["2.1.0".to_string(), "2.2.0".to_string()],
+        );
+        versions_by_package.insert(
+            "polars".to_string(),
+            vec!["2.1.0".to_string(), "2.3.0".to_string()],
+        );
+        versions_by_package.insert("numpy".to_string(), vec!["1.0.0".to_string()]);
+
+        let found = find_approved_batch(db, &versions_by_package)
+            .await
+            .expect("query failed");
+
+        assert_eq!(
+            found.get("pandas").cloned().unwrap_or_default(),
+            HashSet::from(["2.1.0".to_string(), "2.2.0".to_string()])
+        );
+        assert_eq!(
+            found.get("polars").cloned().unwrap_or_default(),
+            HashSet::from(["2.3.0".to_string()]),
+            "polars' 2.1.0 must not be reported approved via pandas' same-version approval"
+        );
+        assert!(
+            !found.contains_key("numpy"),
+            "a package with no approved versions must be absent from the map"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_find_approved_batch_empty_input_returns_empty_map() {
+        let db = schemaless_db().await;
+
+        let found = find_approved_batch(&db, &HashMap::new())
+            .await
+            .expect("query failed");
+
+        assert!(found.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_find_approved_batch_propagates_db_error() {
+        let db = schemaless_db().await;
+
+        let mut versions_by_package = HashMap::new();
+        versions_by_package.insert("pkg".to_string(), vec!["1.0.0".to_string()]);
+
+        let result = find_approved_batch(&db, &versions_by_package).await;
+
+        assert!(
+            result.is_err(),
+            "DB error must propagate from find_approved_batch"
         );
     }
 }

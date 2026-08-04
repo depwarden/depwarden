@@ -4,7 +4,7 @@
 //! ```text
 //! cargo loco task list_pending
 //! ```
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use async_trait::async_trait;
 use chrono::NaiveDateTime;
@@ -45,8 +45,8 @@ pub struct PendingRow {
 ///
 /// # Errors
 ///
-/// Returns the `SeaORM` `DbErr` if the `package_versions` query or any
-/// per-package `find_approved` query fails.
+/// Returns the `SeaORM` `DbErr` if the `package_versions` query or the
+/// batched `find_approved_batch` query fails.
 ///
 /// # Panics
 ///
@@ -79,12 +79,8 @@ pub async fn pending_versions(
             .push(pv.version.clone());
     }
 
-    let mut approved_by_package: HashMap<String, HashSet<String>> =
-        HashMap::with_capacity(versions_by_package.len());
-    for (package, pkg_versions) in &versions_by_package {
-        let approved = package_approvals::find_approved(db, package, pkg_versions).await?;
-        approved_by_package.insert(package.clone(), approved);
-    }
+    let approved_by_package =
+        package_approvals::find_approved_batch(db, &versions_by_package).await?;
 
     let seconds_per_day = 86_400.0;
     let mut rows = Vec::with_capacity(in_window_versions.len());
