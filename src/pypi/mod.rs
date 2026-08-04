@@ -187,8 +187,16 @@ impl SimpleIndex {
         if is_wheel {
             let extension_len = extension.map_or(0, std::ffi::OsStr::len);
             let stem = &filename[..filename.len() - extension_len - 1];
-            let version = stem.split('-').nth(1)?;
-            Some(version.to_string())
+            // {distribution}-{version}(-{build tag})?-{python tag}-{abi tag}-{platform
+            // tag}: 5 components without a build tag, 6 with one. Anything else isn't
+            // a compliant wheel filename, so it falls through to the caller's safe
+            // default of passing the file through unfiltered instead of guessing.
+            let parts: Vec<&str> = stem.split('-').collect();
+            if parts.len() == 5 || parts.len() == 6 {
+                Some((*parts.get(1)?).to_string())
+            } else {
+                None
+            }
         } else if let Some(stem) = strip_sdist_suffix(filename) {
             let last_hyphen = stem.rfind('-')?;
             Some(stem[last_hyphen + 1..].to_string())
@@ -461,6 +469,7 @@ mod tests {
             ("package-1.0.0-1-py3-none-any.whl", Some("1.0.0")),
             ("pkg-1.0.0-py3-none-any.WHL", Some("1.0.0")),
             ("nodash.whl", None),
+            ("foo-bar.whl", None),
             ("requests-2.32.0.tar.gz", Some("2.32.0")),
             ("Django-5.0.1.zip", Some("5.0.1")),
             ("numpy-1.26.4.tar.bz2", Some("1.26.4")),
