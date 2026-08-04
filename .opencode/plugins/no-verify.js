@@ -34,10 +34,23 @@
 // otherwise erase the evidence for) — rather than trying to parse into it,
 // any such wrapper mentioning `git` at all fails closed and is blocked
 // outright.
+// A standalone `--` token (Git's end-of-options delimiter) turns everything
+// after it in that same segment into pathspecs, not flags — so `git commit
+// -- --no-verify` names a file, it doesn't bypass anything. Each `;`/`&`/`|`
+// -delimited segment is truncated at its first standalone `--` before the
+// --no-verify/commit -n patterns run, so trailing pathspec text can't trigger
+// a false positive. A `--` glued to more text (e.g. `--no-verify` itself) is
+// untouched, since it isn't followed by whitespace/end.
 const hidesGitInsideShellWrapper = (raw) =>
   (/(^|[^A-Za-z0-9_])(bash|sh|zsh|dash)\s+-[A-Za-z]*c[A-Za-z]*(\s|$)/.test(raw) ||
     /(^|[^A-Za-z0-9_])eval(\s|$)/.test(raw)) &&
   /(^|[^A-Za-z0-9_])git(\s|$)/.test(raw)
+
+const withoutTrailingPathspecs = (command) =>
+  command
+    .split(/[;&|]/)
+    .map((segment) => segment.replace(/(^|\s)--(\s|$)[\s\S]*/, ""))
+    .join(";")
 
 export const NoVerify = async () => {
   return {
@@ -51,10 +64,11 @@ export const NoVerify = async () => {
         .replace(/(-[A-Za-z]*[mcCF])"[^"]*"/g, "$1") // drop glued -m/-c/-C/-F "value"
         .replace(/(-[A-Za-z]*[mcCF])'[^']*'/g, "$1") // drop glued -m/-c/-C/-F 'value'
         .replace(/["']/g, "") // drop any remaining quote chars
+      const strippedNoPathspecs = withoutTrailingPathspecs(stripped)
 
       const bypasses =
-        /(^|[^A-Za-z0-9_])git\s[^;&|]*--no-verify/.test(stripped) ||
-        /(^|[^A-Za-z0-9_])git\s(?:[^;&|]*\s)?commit\b[^;&|]*\s-[^-mcCF;&|\s]*n/.test(stripped) ||
+        /(^|[^A-Za-z0-9_])git\s[^;&|]*--no-verify/.test(strippedNoPathspecs) ||
+        /(^|[^A-Za-z0-9_])git\s(?:[^;&|]*\s)?commit\b[^;&|]*\s-[^-mcCF;&|\s]*n/.test(strippedNoPathspecs) ||
         /(^|[^A-Za-z0-9_])git\s[^;&|]*-c\s*["']?core\.hookspath\s*=/i.test(raw) ||
         hidesGitInsideShellWrapper(raw)
 

@@ -39,6 +39,13 @@
 # The capture groups feeding `\(...)` interpolation in `gsub` MUST be named
 # (`(?<name>...)`) — unnamed groups never populate `.captures`, silently
 # interpolating `null` and erasing the flag they were meant to preserve.
+# A standalone `--` token (Git's end-of-options delimiter) turns everything
+# after it in that same segment into pathspecs, not flags — so `git commit
+# -- --no-verify` names a file, it doesn't bypass anything. Each `;`/`&`/`|`
+# -delimited segment is truncated at its first standalone `--` before the
+# --no-verify/commit -n patterns run, so that trailing pathspec text can't
+# trigger a false positive. A `--` glued to more text (e.g. `--no-verify`
+# itself) is untouched, since it isn't followed by whitespace/end.
 # `jq -e` maps true -> exit 0.
 (.tool_input.command // "") as $raw
 | ($raw | gsub("\\\\\n"; "")) as $normalized
@@ -49,8 +56,13 @@
    | gsub("(?<flag>-[A-Za-z]*[mcCF])'[^']*'"; "\(.flag)")     # drop glued -m/-c/-C/-F 'value'
    | gsub("[\"']"; "")                                       # drop any remaining quote chars
   ) as $c
-| ($c | test("(^|[^A-Za-z0-9_])git[[:space:]][^;&|]*--no-verify"))
-  or ($c | test("(^|[^A-Za-z0-9_])git[[:space:]](?:[^;&|]*[[:space:]])?commit\\b[^;&|]*[[:space:]]-[^-mcCF;&|[:space:]]*n"))
+| ($c
+   | [splits("[;&|]")]
+   | map(sub("(^|[[:space:]])--([[:space:]]|$).*"; ""; "m"))  # jq/Oniguruma: "m" makes . cross newlines (not "s")
+   | join(";")
+  ) as $c_no_pathspec
+| ($c_no_pathspec | test("(^|[^A-Za-z0-9_])git[[:space:]][^;&|]*--no-verify"))
+  or ($c_no_pathspec | test("(^|[^A-Za-z0-9_])git[[:space:]](?:[^;&|]*[[:space:]])?commit\\b[^;&|]*[[:space:]]-[^-mcCF;&|[:space:]]*n"))
   or ($normalized | test("(^|[^A-Za-z0-9_])git[[:space:]][^;&|]*-c[[:space:]]*[\"']?core\\.hookspath[[:space:]]*="; "i"))
   or (
     ($normalized | test("(^|[^A-Za-z0-9_])(bash|sh|zsh|dash)[[:space:]]+-[A-Za-z]*c[A-Za-z]*([[:space:]]|$)"))
