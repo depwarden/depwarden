@@ -41,12 +41,15 @@ pub struct HttpClient(pub reqwest::Client);
 pub async fn root_index(
     SharedStore(config): SharedStore<ProxyConfig>,
     SharedStore(http): SharedStore<HttpClient>,
+    headers: HeaderMap,
 ) -> Result<Response> {
     let url = format!("{}/simple/", config.upstream_url.trim_end_matches('/'));
 
-    let upstream = http
-        .0
-        .get(&url)
+    let mut request = http.0.get(&url);
+    if let Some(accept) = headers.get(header::ACCEPT) {
+        request = request.header(header::ACCEPT, accept);
+    }
+    let upstream = request
         .send()
         .await
         .map_err(|e| loco_rs::Error::Message(format!("upstream request failed: {e}")))?;
@@ -681,6 +684,33 @@ mod tests {
         assert!(body.contains("flask"), "root index must list all packages");
     }
 
+    #[tokio::test]
+    #[serial]
+    async fn root_index_forwards_accept_header() {
+        let mut upstream = mockito::Server::new_async().await;
+        let mock = upstream
+            .mock("GET", "/simple/")
+            .match_header("accept", "application/vnd.pypi.simple.v1+json")
+            .with_status(200)
+            .with_header("content-type", "application/vnd.pypi.simple.v1+json")
+            .with_body(r#"{"meta":{"api-version":"1.0"},"projects":[]}"#)
+            .create_async()
+            .await;
+
+        let boot = boot_test::<App>().await.expect("boot failed");
+        let server = build_server(&boot, 7, upstream.url());
+        let resp: TestResponse = server
+            .get("/simple/")
+            .add_header(
+                header::ACCEPT,
+                axum::http::HeaderValue::from_static("application/vnd.pypi.simple.v1+json"),
+            )
+            .await;
+
+        mock.assert_async().await;
+        assert_eq!(resp.status_code(), StatusCode::OK);
+    }
+
     /// GET /simple/ forwards an upstream `503` verbatim rather than collapsing
     /// it to a `500`.
     #[tokio::test]
@@ -891,7 +921,7 @@ mod tests {
         };
         let http = HttpClient(reqwest::Client::builder().no_proxy().build().unwrap());
 
-        let response = root_index(SharedStore(config), SharedStore(http))
+        let response = root_index(SharedStore(config), SharedStore(http), HeaderMap::new())
             .await
             .expect("handler must stream a 200 response before the body fails");
 
