@@ -230,23 +230,31 @@ fn parse_accept(accept: &str) -> Vec<MediaRange> {
                 .next_back()
                 .map_or(1.0, |v| v.parse().unwrap_or(0.0));
             Some(MediaRange {
-                media_type: media_type.trim().to_string(),
-                subtype: subtype.trim().to_string(),
+                media_type: media_type.trim().to_ascii_lowercase(),
+                subtype: subtype.trim().to_ascii_lowercase(),
                 quality,
             })
         })
         .collect()
 }
 
+/// The highest q-value among ranges matching `media_type`/`subtype`, using
+/// only the *most specific* matching range per RFC 7231 §5.3.2 (exact match,
+/// else `type/*`, else `*/*`) — never blending across specificity levels, so
+/// a broad wildcard's quality can't override an explicit, more specific
+/// (and possibly lower) preference for this exact type.
 fn media_quality(ranges: &[MediaRange], media_type: &str, subtype: &str) -> f64 {
-    ranges
-        .iter()
-        .filter(|r| {
-            (r.media_type == "*" && r.subtype == "*")
-                || (r.media_type == media_type && (r.subtype == "*" || r.subtype == subtype))
-        })
-        .map(|r| r.quality)
-        .fold(0.0, f64::max)
+    let best = |pred: &dyn Fn(&MediaRange) -> bool| -> Option<f64> {
+        ranges
+            .iter()
+            .filter(|r| pred(r))
+            .map(|r| r.quality)
+            .reduce(f64::max)
+    };
+    best(&|r| r.media_type == media_type && r.subtype == subtype)
+        .or_else(|| best(&|r| r.media_type == media_type && r.subtype == "*"))
+        .or_else(|| best(&|r| r.media_type == "*" && r.subtype == "*"))
+        .unwrap_or(0.0)
 }
 
 /// Decide whether the `Accept` header prefers `PEP 691` JSON over HTML.
@@ -726,6 +734,11 @@ mod tests {
             ("application/vnd.pypi.simple.v1+html", false),
             ("garbage-without-slash", false),
             ("application/vnd.pypi.simple.v1+json;q=notanumber", false),
+            ("APPLICATION/VND.PYPI.SIMPLE.V1+JSON", true),
+            (
+                "application/*;q=0.9, application/vnd.pypi.simple.v1+json;q=0.3, text/html;q=0.5",
+                false,
+            ),
         ] {
             assert_eq!(accept(value), expected, "accept({value:?})");
         }
