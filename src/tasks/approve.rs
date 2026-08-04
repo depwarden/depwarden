@@ -144,7 +144,6 @@ mod tests {
     use loco_rs::{boot::BootResult, task::Task as _, testing::prelude::boot_test};
     use serial_test::serial;
 
-    /// Build a `NewApproval` with less positional noise at the call sites.
     fn approval<'a>(
         package: &'a str,
         version: &'a str,
