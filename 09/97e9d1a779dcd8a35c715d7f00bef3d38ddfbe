@@ -1,0 +1,35 @@
+justfile
+  s_77b145303c5250::t_6ca432b94f2fba 178
+src/filter.rs
+  s_77b145303c5250::t_9be2b338c1dc1d 566-567
+  s_77b145303c5250::t_592431228aa401 249
+src/app.rs
+  s_77b145303c5250::t_669fe89bcb85bf 38
+  s_77b145303c5250::t_0a5e5570950b84 216
+.claude/hooks/no-verify.jq
+  s_77b145303c5250::t_842a6c4460f126 31-41,44-45,48-49,54-58
+.opencode/plugins/no-verify.js
+  s_77b145303c5250::t_0031ad511358fa 29-36,42,53-56
+src/models/package_approvals.rs
+  s_77b145303c5250::t_150d720891878e 490-502
+  s_77b145303c5250::t_2a2024b54c0d75 110
+  s_77b145303c5250::t_9d4d0566471b0e 489
+Cargo.toml
+  s_77b145303c5250::t_d4eebb5ec3b924 72
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "0997e9d1a779dcd8a35c715d7f00bef3d38ddfbe",
+  "prompts": {},
+  "sessions": {
+    "s_77b145303c5250": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "86cb297c-7e58-41d0-8f52-bb723cfce5e9",
+        "model": "claude-sonnet-5"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    }
+  }
+}
