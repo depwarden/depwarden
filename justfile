@@ -32,7 +32,7 @@ coverage:
 
 # Run all tests
 test:
-    cargo test -p depwarden
+    cargo test --workspace
 
 # Run a specific test by name filter
 test-filter FILTER:

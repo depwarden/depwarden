@@ -46,8 +46,6 @@ jobs:
           tool: just
       - name: Test
         run: just test
-      - name: Test workspace
-        run: cargo test --workspace
 
   coverage:
     runs-on: ubuntu-latest
