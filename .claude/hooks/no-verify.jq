@@ -1,33 +1,40 @@
 # True when the Bash command is a git invocation that bypasses the git hooks:
 #   git ... --no-verify   or   git commit -n (incl. clustered short flags like -nm)
-#   or   git ... -c core.hooksPath=... (redirects hooks away entirely, case-insensitive
-#   since git config keys are; `=` is required since that's git's own -c syntax).
+#   or   git ... -c core.hooksPath=...   or   git ... --config-env=core.hooksPath=...
+#   (both redirect hooks away entirely, case-insensitive since git config keys
+#   are; `=` is required since that's git's own -c/--config-env syntax).
 # Intervening git options are tolerated in all three patterns, so `git --no-pager
 # commit -n` / `git -c core.hooksPath=/dev/null commit -n` are still caught, and
 # `commit` must be its own token (not a substring like `--grep=commit`) to avoid
 # a false positive there.
-# Quoted spans are stripped first, but only when they stand alone as a whole
-# argument (bounded by whitespace/start/end) — so a flag mentioned only inside a
-# commit message (e.g. -m "note -n here") is not counted. A quoted span GLUED to
-# a value-taking short flag (-m/-c/-C/-F, e.g. -m"free text") is then stripped
-# whole too — its content is the flag's value, not further flags, so prose
-# inside it (e.g. mentioning --no-verify) is never scanned. Any quote characters
-# still remaining after that are dropped outright, so an actually
-# quote-concatenated flag (e.g. -"n", --no-"verify") is reconstructed into the
-# flag it actually is once Bash removes the quotes. The letters preceding the
+# A quoted span is stripped ONLY when it is the value of a value-taking short
+# flag (-m/-c/-C/-F), glued or space-separated (e.g. -m"free text" / -m "free
+# text") — its content is that flag's value, not further flags, so prose
+# inside it (e.g. mentioning --no-verify) is never scanned. A quoted span that
+# is its OWN standalone argument (e.g. `git commit "-n"`, `git commit
+# "--no-verify"`) is deliberately NOT stripped: after Bash removes the quotes
+# it is a real flag, so treating it as inert prose would let it bypass the
+# guard. Any quote characters still remaining after the flag-value stripping
+# are dropped outright (not the whole span), which both reconstructs an
+# actually quote-concatenated flag (e.g. -"n", --no-"verify") into the flag it
+# actually is once Bash removes the quotes, AND exposes a standalone quoted
+# flag as plain text so the patterns below catch it. The letters preceding the
 # flag's `n` in the commit pattern likewise exclude `-` (so matching cannot walk
 # across a `--` into an unrelated long option like `--no-edit`/`--dry-run`) and
 # m/c/C/F (since once one of those appears, everything after it in the token is
 # that flag's value, not more clustered flags) — a genuine cluster like
 # `-nm`/`-ns` still matches, since `n` itself isn't excluded.
-# The `core.hooksPath` check runs against the RAW command, before any quote
-# stripping: that stripping exists to protect commit-message prose, but a real
-# `-c "core.hooksPath=..."` bypass is exactly the kind of standalone/glued
-# quoted argument the stripping would otherwise erase the evidence for. Known,
-# accepted trade-off: a commit message whose prose happens to contain the
-# adjacency `-c core.hooksPath=` (e.g. describing this very guard) is blocked
-# too — fails safe (blocks a legitimate commit, never permits a bypass); a
-# blocked author can rephrase or use the sanctioned `GIT_ALLOW_PROTOCOL=1`.
+# The `core.hooksPath` check runs against a version of the RAW command with
+# only quote CHARACTERS removed (not spans, and not routed through the
+# flag-value stripping above, which would erase a `-c "core.hooksPath=..."`
+# value as if it were an ordinary git -c config value) — so a key with a quote
+# concatenated into the middle of it (e.g. `-c core.hooks"Path"=/dev/null`) is
+# reassembled into the literal key it becomes once Bash removes the quotes.
+# Known, accepted trade-off: a commit message whose prose happens to contain
+# the adjacency `-c core.hooksPath=` (e.g. describing this very guard) is
+# blocked too — fails safe (blocks a legitimate commit, never permits a
+# bypass); a blocked author can rephrase or use the sanctioned
+# `GIT_ALLOW_PROTOCOL=1`.
 # Backslash-newline shell line continuations (e.g. `--no-\` + newline + `verify`)
 # are collapsed before any of the above so a continuation can't split a flag
 # across the regex's literal-token matching. A `bash`/`sh`/`zsh`/`dash -c ...`
@@ -50,10 +57,8 @@
 (.tool_input.command // "") as $raw
 | ($raw | gsub("\\\\\n"; "")) as $normalized
 | ($normalized
-   | gsub("(^|[[:space:]])\"[^\"]*\"([[:space:]]|$)"; " ")   # strip standalone "..." args
-   | gsub("(^|[[:space:]])'[^']*'([[:space:]]|$)"; " ")      # strip standalone '...' args
-   | gsub("(?<flag>-[A-Za-z]*[mcCF])\"[^\"]*\""; "\(.flag)")  # drop glued -m/-c/-C/-F "value"
-   | gsub("(?<flag>-[A-Za-z]*[mcCF])'[^']*'"; "\(.flag)")     # drop glued -m/-c/-C/-F 'value'
+   | gsub("(?<flag>-[A-Za-z]*[mcCF])[[:space:]]*\"[^\"]*\"([[:space:]]|$)"; "\(.flag) ")  # -m/-c/-C/-F "value" (glued or spaced)
+   | gsub("(?<flag>-[A-Za-z]*[mcCF])[[:space:]]*'[^']*'([[:space:]]|$)"; "\(.flag) ")     # -m/-c/-C/-F 'value' (glued or spaced)
    | gsub("[\"']"; "")                                       # drop any remaining quote chars
   ) as $c
 | ($c
@@ -61,9 +66,11 @@
    | map(sub("(^|[[:space:]])--([[:space:]]|$).*"; ""; "m"))  # jq/Oniguruma: "m" makes . cross newlines (not "s")
    | join(";")
   ) as $c_no_pathspec
+| ($normalized | gsub("[\"']"; "")) as $dequoted
 | ($c_no_pathspec | test("(^|[^A-Za-z0-9_])git[[:space:]][^;&|]*--no-verify"))
   or ($c_no_pathspec | test("(^|[^A-Za-z0-9_])git[[:space:]](?:[^;&|]*[[:space:]])?commit\\b[^;&|]*[[:space:]]-[^-mcCF;&|[:space:]]*n"))
-  or ($normalized | test("(^|[^A-Za-z0-9_])git[[:space:]][^;&|]*-c[[:space:]]*[\"']?core\\.hookspath[[:space:]]*="; "i"))
+  or ($dequoted | test("(^|[^A-Za-z0-9_])git[[:space:]][^;&|]*-c[[:space:]]*core\\.hookspath[[:space:]]*="; "i"))
+  or ($dequoted | test("(^|[^A-Za-z0-9_])git[[:space:]][^;&|]*--config-env[[:space:]=]*core\\.hookspath[[:space:]]*="; "i"))
   or (
     ($normalized | test("(^|[^A-Za-z0-9_])(bash|sh|zsh|dash)[[:space:]]+-[A-Za-z]*c[A-Za-z]*([[:space:]]|$)"))
     or ($normalized | test("(^|[^A-Za-z0-9_])eval([[:space:]]|$)"))
