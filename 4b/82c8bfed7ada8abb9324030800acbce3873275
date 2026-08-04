@@ -1,0 +1,22 @@
+.opencode/plugins/no-verify.js
+  s_77b145303c5250::t_1fa9cf558ee4aa 37-43,49-54,67,70-71
+.claude/hooks/no-verify.jq
+  s_77b145303c5250::t_d5f4f129d5b481 42-48,59-60,62-65
+  s_77b145303c5250::t_3a3cdb555478f1 61
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "4b82c8bfed7ada8abb9324030800acbce3873275",
+  "prompts": {},
+  "sessions": {
+    "s_77b145303c5250": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "86cb297c-7e58-41d0-8f52-bb723cfce5e9",
+        "model": "claude-sonnet-5"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    }
+  }
+}
