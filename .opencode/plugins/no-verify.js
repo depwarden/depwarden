@@ -34,6 +34,11 @@
 // otherwise erase the evidence for) — rather than trying to parse into it,
 // any such wrapper mentioning `git` at all fails closed and is blocked
 // outright.
+const hidesGitInsideShellWrapper = (raw) =>
+  (/(^|[^A-Za-z0-9_])(bash|sh|zsh|dash)\s+-[A-Za-z]*c[A-Za-z]*(\s|$)/.test(raw) ||
+    /(^|[^A-Za-z0-9_])eval(\s|$)/.test(raw)) &&
+  /(^|[^A-Za-z0-9_])git(\s|$)/.test(raw)
+
 export const NoVerify = async () => {
   return {
     "tool.execute.before": async (input, output) => {
@@ -51,9 +56,7 @@ export const NoVerify = async () => {
         /(^|[^A-Za-z0-9_])git\s[^;&|]*--no-verify/.test(stripped) ||
         /(^|[^A-Za-z0-9_])git\s(?:[^;&|]*\s)?commit\b[^;&|]*\s-[^-mcCF;&|\s]*n/.test(stripped) ||
         /(^|[^A-Za-z0-9_])git\s[^;&|]*-c\s*["']?core\.hookspath\s*=/i.test(raw) ||
-        ((/(^|[^A-Za-z0-9_])(bash|sh|zsh|dash)\s+-[A-Za-z]*c[A-Za-z]*(\s|$)/.test(raw) ||
-          /(^|[^A-Za-z0-9_])eval(\s|$)/.test(raw)) &&
-          /(^|[^A-Za-z0-9_])git(\s|$)/.test(raw))
+        hidesGitInsideShellWrapper(raw)
 
       if (bypasses) {
         throw new Error(
