@@ -51,6 +51,11 @@ pub enum ApproveOutcome {
 
 /// Approve an exact `(package, version)` pair, idempotently.
 ///
+/// Normalizes `approval.package` per PEP 503 before storing, so every caller —
+/// the CLI task below or any future delivery mechanism — persists the same
+/// canonical key `package_versions`/the proxy filter already uses, regardless
+/// of the casing/separators the caller happened to pass in.
+///
 /// Attempts the insert directly and lets the `(package, version)` unique index
 /// be the single source of truth for "already approved": a unique-constraint
 /// violation means another approval already exists, so re-approving is a clean
@@ -67,6 +72,11 @@ pub async fn approve_version(
     db: &sea_orm::DatabaseConnection,
     approval: crate::models::package_approvals::NewApproval<'_>,
 ) -> Result<ApproveOutcome, sea_orm::DbErr> {
+    let normalized_package = crate::pypi::normalize_package_name(approval.package);
+    let approval = crate::models::package_approvals::NewApproval {
+        package: &normalized_package,
+        ..approval
+    };
     match crate::models::package_approvals::insert(db, approval).await {
         Ok(_) => Ok(ApproveOutcome::Inserted),
         Err(err)
@@ -196,6 +206,30 @@ mod tests {
 
         assert_eq!(outcome, ApproveOutcome::Inserted);
         assert!(already_approved(db, "requests", "2.32.0").await.unwrap());
+    }
+
+    /// `approve_version` itself normalizes the package name — a caller that
+    /// bypasses the CLI task (e.g. a future HTTP delivery mechanism) and
+    /// passes a non-canonical name still ends up with a canonically-stored
+    /// row, so approvals match the proxy filter regardless of entry point.
+    #[tokio::test]
+    #[serial]
+    async fn test_approve_version_normalizes_package_name() {
+        let boot: BootResult = boot_test::<App>().await.expect("boot failed");
+        let db = &boot.app_context.db;
+
+        approve_version(db, approval("Flask_Foo", "1.0.0", "alice", None))
+            .await
+            .expect("approve failed");
+
+        assert!(
+            already_approved(db, "flask-foo", "1.0.0").await.unwrap(),
+            "the row must be stored under the canonical PEP 503 name"
+        );
+        assert!(
+            !already_approved(db, "Flask_Foo", "1.0.0").await.unwrap(),
+            "the row must not be stored under the raw, non-canonical name"
+        );
     }
 
     /// Re-approving the same `(package, version)` reports `AlreadyApproved`
