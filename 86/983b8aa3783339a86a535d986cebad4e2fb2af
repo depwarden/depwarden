@@ -1,0 +1,25 @@
+src/controllers/simple.rs
+  s_77b145303c5250::t_8584b63db97164 179
+  s_77b145303c5250::t_7c384bc5b9f829 506-509
+  s_77b145303c5250::t_a0bc51119f077f 334
+src/pypi/mod.rs
+  s_77b145303c5250::t_09b566503c04c8 218
+  s_77b145303c5250::t_f4035b157f478b 564
+  s_77b145303c5250::t_48db4335672b0a 698
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "86983b8aa3783339a86a535d986cebad4e2fb2af",
+  "prompts": {},
+  "sessions": {
+    "s_77b145303c5250": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "86cb297c-7e58-41d0-8f52-bb723cfce5e9",
+        "model": "claude-sonnet-5"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    }
+  }
+}
