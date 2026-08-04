@@ -262,7 +262,7 @@ async fn integration_list_pending_excludes_versions_beyond_quarantine_window() {
 
     assert!(
         rows.iter()
-            .all(|r| !(r.package == "old-pkg" && r.version == "0.1.0")),
+            .all(|r| r.package != "old-pkg" || r.version != "0.1.0"),
         "version uploaded 10 days ago must not appear in a 7-day quarantine list"
     );
 }
