@@ -250,9 +250,6 @@ mod tests {
         }
     }
 
-    /// `run()` normalizes a non-canonical CLI package arg (PEP 503) before
-    /// looking up the approval, so a differently-cased/punctuated arg still
-    /// finds and removes the canonically-stored row.
     #[tokio::test]
     #[serial]
     async fn test_run_normalizes_non_canonical_package_arg() {
