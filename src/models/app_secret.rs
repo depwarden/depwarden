@@ -81,27 +81,13 @@ fn generate_secret() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{temp_sqlite_path, TempSqliteFile};
     use loco_rs::{boot::BootResult, testing::prelude::boot_test};
     use sea_orm::DatabaseConnection;
     use serial_test::serial;
 
-    struct TempSqliteFile(std::path::PathBuf);
-
-    impl Drop for TempSqliteFile {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
-        }
-    }
-
-    fn temp_sqlite_path(label: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!(
-            "depwarden-test-app-secret-{label}-{}.sqlite",
-            uuid::Uuid::new_v4().simple()
-        ))
-    }
-
     async fn db_connected_read_only_after_schema_setup() -> (DatabaseConnection, TempSqliteFile) {
-        let path = temp_sqlite_path("ro");
+        let path = temp_sqlite_path("app-secret-ro");
         let guard = TempSqliteFile(path.clone());
         let path = path.display();
         let rw = sea_orm::Database::connect(format!("sqlite://{path}?mode=rwc"))
@@ -161,7 +147,7 @@ mod tests {
     /// then asserts recovery returns the winner's row instead of erroring.
     #[tokio::test]
     async fn insert_or_recover_from_race_returns_the_winners_row() {
-        let path = temp_sqlite_path("race");
+        let path = temp_sqlite_path("app-secret-race");
         let _guard = TempSqliteFile(path.clone());
         let db = sea_orm::Database::connect(format!("sqlite://{}?mode=rwc", path.display()))
             .await

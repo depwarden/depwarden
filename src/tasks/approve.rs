@@ -141,6 +141,7 @@ mod tests {
     use super::*;
     use crate::app::App;
     use crate::models::package_approvals::NewApproval;
+    use crate::test_support::{temp_sqlite_path, TempSqliteFile};
     use loco_rs::{boot::BootResult, task::Task as _, testing::prelude::boot_test};
     use serial_test::serial;
 
@@ -449,10 +450,8 @@ mod tests {
         let boot: BootResult = boot_test::<App>().await.expect("boot failed");
         let mut ctx = boot.app_context.clone();
 
-        let path = std::env::temp_dir().join(format!(
-            "depwarden-test-approve-insert-error-{}.sqlite",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let path = temp_sqlite_path("approve-insert-error");
+        let _guard = TempSqliteFile(path.clone());
         let path = path.display();
         let rw = sea_orm::Database::connect(format!("sqlite://{path}?mode=rwc"))
             .await

@@ -8,5 +8,7 @@ pub mod mailers;
 pub mod models;
 pub mod pypi;
 pub mod tasks;
+#[cfg(test)]
+mod test_support;
 pub mod views;
 pub mod workers;
