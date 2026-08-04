@@ -1,0 +1,27 @@
+.opencode/plugins/no-verify.js
+  s_77b145303c5250::t_b098b089cdc59c 69-70,73,78
+  s_77b145303c5250::t_d60acbfcbeb403 3-5
+  s_77b145303c5250::t_fa68be89156447 6-35
+  s_77b145303c5250::t_cc7bf4d2095cac 79
+.claude/hooks/no-verify.jq
+  s_77b145303c5250::t_51a8527fc2f056 10-21,27-37
+  s_77b145303c5250::t_7c1d6cefc0b5a7 60-61,69,72
+  s_77b145303c5250::t_cd9fde3204c74d 73
+  s_77b145303c5250::t_4c538f2a42955f 3-5
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "15ab3da141d2d32a7fca15102ae16c140e19f33c",
+  "prompts": {},
+  "sessions": {
+    "s_77b145303c5250": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "86cb297c-7e58-41d0-8f52-bb723cfce5e9",
+        "model": "claude-sonnet-5"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    }
+  }
+}
