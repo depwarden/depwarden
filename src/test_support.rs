@@ -1,3 +1,4 @@
+#[must_use]
 pub(crate) struct TempSqliteFile(pub(crate) std::path::PathBuf);
 
 impl Drop for TempSqliteFile {

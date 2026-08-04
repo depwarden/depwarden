@@ -86,7 +86,7 @@ mod tests {
     use sea_orm::DatabaseConnection;
     use serial_test::serial;
 
-    async fn db_connected_read_only_after_schema_setup() -> (DatabaseConnection, TempSqliteFile) {
+    async fn db_connected_read_only_after_schema_setup() -> (TempSqliteFile, DatabaseConnection) {
         let path = temp_sqlite_path("app-secret-ro");
         let guard = TempSqliteFile(path.clone());
         let path = path.display();
@@ -102,7 +102,7 @@ mod tests {
         let ro = sea_orm::Database::connect(format!("sqlite://{path}?mode=ro"))
             .await
             .expect("reopen read-only SQLite failed");
-        (ro, guard)
+        (guard, ro)
     }
 
     #[tokio::test]
@@ -128,7 +128,7 @@ mod tests {
 
     #[tokio::test]
     async fn get_or_create_jwt_secret_propagates_insert_error() {
-        let (db, _guard) = db_connected_read_only_after_schema_setup().await;
+        let (_guard, db) = db_connected_read_only_after_schema_setup().await;
 
         let result = get_or_create_jwt_secret(&db).await;
 

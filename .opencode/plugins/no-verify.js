@@ -12,7 +12,11 @@
 // deliberately NOT stripped: after a shell removes the quotes it is a real
 // flag, so treating it as inert prose would let it bypass the guard. `commit`
 // must be its own token (not a substring like `--grep=commit`) to avoid a
-// false positive. Any quote characters still remaining after the flag-value
+// false positive. The value's closing quote must be followed by whitespace,
+// `;`, `&`, `|`, or end-of-string — not just whitespace — so a message value
+// glued directly to the next command (`git commit -m "..." ;next` with no
+// space) is still recognized as the flag's value instead of leaking into the
+// bypass scan. Any quote characters still remaining after the flag-value
 // stripping are dropped outright (not the whole span), which both
 // reconstructs an actually quote-concatenated flag (e.g. -"n") into the flag
 // it actually is once a shell would have removed the quotes, AND exposes a
@@ -59,30 +63,38 @@ const withoutTrailingPathspecs = (command) =>
     .map((segment) => segment.replace(/(^|\s)--(\s|$)[\s\S]*/, ""))
     .join(";")
 
+const redirectsHooksPath = (dequoted) =>
+  /(^|[^A-Za-z0-9_])git\s[^;&|]*-c\s*core\.hookspath\s*=/i.test(dequoted) ||
+  /(^|[^A-Za-z0-9_])git\s[^;&|]*--config-env[\s=]*core\.hookspath\s*=/i.test(dequoted)
+
+const isBypass = (raw) => {
+  const stripped = raw
+    .replace(/(-[A-Za-z]*[mcCF])\s*"[^"]*"([\s;&|]|$)/g, "$1$2") // -m/-c/-C/-F "value" (glued or spaced)
+    .replace(/(-[A-Za-z]*[mcCF])\s*'[^']*'([\s;&|]|$)/g, "$1$2") // -m/-c/-C/-F 'value' (glued or spaced)
+    .replace(/["']/g, "") // drop any remaining quote chars
+  const strippedNoPathspecs = withoutTrailingPathspecs(stripped)
+  const dequoted = raw.replace(/["']/g, "")
+
+  return (
+    /(^|[^A-Za-z0-9_])git\s[^;&|]*--no-verify/.test(strippedNoPathspecs) ||
+    /(^|[^A-Za-z0-9_])git\s(?:[^;&|]*\s)?commit\b[^;&|]*\s-[^-mcCF;&|\s]*n/.test(strippedNoPathspecs) ||
+    redirectsHooksPath(dequoted) ||
+    hidesGitInsideShellWrapper(raw)
+  )
+}
+
 export const NoVerify = async () => {
   return {
     "tool.execute.before": async (input, output) => {
       if (input.tool !== "bash") return
 
       const raw = (output.args?.command ?? "").replace(/\\\n/g, "")
-      const stripped = raw
-        .replace(/(-[A-Za-z]*[mcCF])\s*"[^"]*"(\s|$)/g, "$1 ") // -m/-c/-C/-F "value" (glued or spaced)
-        .replace(/(-[A-Za-z]*[mcCF])\s*'[^']*'(\s|$)/g, "$1 ") // -m/-c/-C/-F 'value' (glued or spaced)
-        .replace(/["']/g, "") // drop any remaining quote chars
-      const strippedNoPathspecs = withoutTrailingPathspecs(stripped)
-      const dequoted = raw.replace(/["']/g, "")
 
-      const bypasses =
-        /(^|[^A-Za-z0-9_])git\s[^;&|]*--no-verify/.test(strippedNoPathspecs) ||
-        /(^|[^A-Za-z0-9_])git\s(?:[^;&|]*\s)?commit\b[^;&|]*\s-[^-mcCF;&|\s]*n/.test(strippedNoPathspecs) ||
-        /(^|[^A-Za-z0-9_])git\s[^;&|]*-c\s*core\.hookspath\s*=/i.test(dequoted) ||
-        /(^|[^A-Za-z0-9_])git\s[^;&|]*--config-env[\s=]*core\.hookspath\s*=/i.test(dequoted) ||
-        hidesGitInsideShellWrapper(raw)
-
-      if (bypasses) {
+      if (isBypass(raw)) {
         throw new Error(
           "Blocked: this git command bypasses the prek hooks (git --no-verify, git commit -n, " +
-            "or git -c core.hooksPath=...). Re-run it without the bypass so fmt, clippy, tests, " +
+            "git -c/--config-env core.hooksPath=..., or a bash/sh/zsh/dash -c / eval wrapper " +
+            "hiding a git invocation). Re-run it without the bypass so fmt, clippy, tests, " +
             "coverage, and the secret scan run.",
         )
       }

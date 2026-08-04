@@ -14,7 +14,11 @@
 # is its OWN standalone argument (e.g. `git commit "-n"`, `git commit
 # "--no-verify"`) is deliberately NOT stripped: after Bash removes the quotes
 # it is a real flag, so treating it as inert prose would let it bypass the
-# guard. Any quote characters still remaining after the flag-value stripping
+# guard. The value's closing quote must be followed by whitespace, `;`, `&`,
+# `|`, or end-of-string — not just whitespace — so a message value glued
+# directly to the next command (`git commit -m "..." ;next` with no space) is
+# still recognized as the flag's value instead of leaking into the bypass
+# scan. Any quote characters still remaining after the flag-value stripping
 # are dropped outright (not the whole span), which both reconstructs an
 # actually quote-concatenated flag (e.g. -"n", --no-"verify") into the flag it
 # actually is once Bash removes the quotes, AND exposes a standalone quoted
@@ -57,8 +61,8 @@
 (.tool_input.command // "") as $raw
 | ($raw | gsub("\\\\\n"; "")) as $normalized
 | ($normalized
-   | gsub("(?<flag>-[A-Za-z]*[mcCF])[[:space:]]*\"[^\"]*\"([[:space:]]|$)"; "\(.flag) ")  # -m/-c/-C/-F "value" (glued or spaced)
-   | gsub("(?<flag>-[A-Za-z]*[mcCF])[[:space:]]*'[^']*'([[:space:]]|$)"; "\(.flag) ")     # -m/-c/-C/-F 'value' (glued or spaced)
+   | gsub("(?<flag>-[A-Za-z]*[mcCF])[[:space:]]*\"[^\"]*\"(?<tail>[[:space:];&|]|$)"; "\(.flag)\(.tail)")  # -m/-c/-C/-F "value" (glued or spaced)
+   | gsub("(?<flag>-[A-Za-z]*[mcCF])[[:space:]]*'[^']*'(?<tail>[[:space:];&|]|$)"; "\(.flag)\(.tail)")     # -m/-c/-C/-F 'value' (glued or spaced)
    | gsub("[\"']"; "")                                       # drop any remaining quote chars
   ) as $c
 | ($c

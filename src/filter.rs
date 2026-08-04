@@ -507,7 +507,7 @@ mod tests {
     /// `SELECT`s (e.g. `find_approved`) still succeed, but any write (e.g.
     /// caching a fetched upload time) genuinely fails, without needing an
     /// artificial trigger to force it.
-    async fn db_with_insert_abort() -> (DatabaseConnection, crate::test_support::TempSqliteFile) {
+    async fn db_with_insert_abort() -> (crate::test_support::TempSqliteFile, DatabaseConnection) {
         let path = crate::test_support::temp_sqlite_path("filter-insert-abort");
         let guard = crate::test_support::TempSqliteFile(path.clone());
         let path = path.display();
@@ -528,7 +528,7 @@ mod tests {
         let db = sea_orm::Database::connect(format!("sqlite://{path}?mode=ro"))
             .await
             .expect("reopen read-only SQLite failed");
-        (db, guard)
+        (guard, db)
     }
 
     /// A failed cache insert of a freshly-fetched upload time is swallowed: the
@@ -543,7 +543,7 @@ mod tests {
             &pypi_json_body(&[("1.0.0", 10)]),
         )
         .await;
-        let (db, _guard) = db_with_insert_abort().await;
+        let (_guard, db) = db_with_insert_abort().await;
         let fx = wrap(db, &server.url(), "insfail-pkg");
 
         let approved = fx.approved(&["1.0.0"]).await;
