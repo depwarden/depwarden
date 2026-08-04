@@ -176,7 +176,7 @@ struct JsonFile<'a> {
     url: &'a str,
     hashes: &'a std::collections::HashMap<String, String>,
     yanked: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none", rename = "requires-python")]
     requires_python: Option<&'a str>,
 }
 
@@ -331,7 +331,7 @@ mod tests {
       "filename": "requests-2.31.0.tar.gz",
       "url": "https://files.pypi.org/packages/requests-2.31.0.tar.gz",
       "hashes": {"sha256": "abc"},
-      "requires_python": ">=3.8"
+      "requires-python": ">=3.8"
     }
   ]
 }"#;
@@ -502,6 +502,10 @@ mod tests {
         assert_eq!(
             first_file["hashes"]["sha256"], "abc",
             "the upstream sha256 hash must be passed through, not dropped"
+        );
+        assert_eq!(
+            first_file["requires-python"], ">=3.8",
+            "requires-python must round-trip under its real PEP 691 (hyphenated) key"
         );
         for (field, present) in [
             ("filename", first_file["filename"].is_string()),

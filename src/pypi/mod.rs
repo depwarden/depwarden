@@ -215,7 +215,7 @@ struct Pep691Response {
 struct Pep691File {
     filename: String,
     url: String,
-    #[serde(default)]
+    #[serde(default, rename = "requires-python")]
     requires_python: Option<String>,
     /// PEP 700 – a yanked file has a non-null `yanked` field (string reason or empty string).
     #[serde(default)]
@@ -561,7 +561,7 @@ mod tests {
   "meta": {"api-version": "1.0"},
   "name": "requests",
   "files": [
-    {"filename": "requests-2.32.0.tar.gz", "url": "https://files.pypi.org/packages/requests-2.32.0.tar.gz", "hashes": {"sha256": "abc123"}, "requires_python": ">=3.8"},
+    {"filename": "requests-2.32.0.tar.gz", "url": "https://files.pypi.org/packages/requests-2.32.0.tar.gz", "hashes": {"sha256": "abc123"}, "requires-python": ">=3.8"},
     {"filename": "yanked-str.tar.gz", "url": "https://example.com/yanked-str.tar.gz", "hashes": {}, "yanked": "accidental upload"},
     {"filename": "yanked-false.tar.gz", "url": "https://example.com/yanked-false.tar.gz", "hashes": {}, "yanked": false},
     {"filename": "yanked-null.tar.gz", "url": "https://example.com/yanked-null.tar.gz", "hashes": {}, "yanked": null},
@@ -695,7 +695,7 @@ mod tests {
       "filename": "requests-2.32.0.tar.gz",
       "url": "https://files.pypi.org/packages/requests-2.32.0.tar.gz",
       "hashes": {"sha256": "abc"},
-      "requires_python": ">=3.8"
+      "requires-python": ">=3.8"
     }
   ]
 }"#;
