@@ -342,6 +342,7 @@ fn earliest_upload_time(files: &[ReleaseFile]) -> Result<Option<DateTime<Utc>>> 
 }
 
 fn is_json_content_type(content_type: &str) -> bool {
+    let content_type = content_type.to_ascii_lowercase();
     content_type.contains("+json") || content_type.contains("application/json")
 }
 
@@ -715,6 +716,8 @@ mod tests {
             (false, "application/vnd.pypi.simple.v1+html", HTML_ONE_FILE),
             (true, "application/vnd.pypi.simple.v1+json", JSON_ONE_FILE),
             (true, "application/json", JSON_ONE_FILE),
+            (true, "APPLICATION/JSON", JSON_ONE_FILE),
+            (true, "Application/Vnd.Pypi.Simple.V1+JSON", JSON_ONE_FILE),
         ];
         for (accept_json, content_type, body) in cases {
             let mut server = mockito::Server::new_async().await;
