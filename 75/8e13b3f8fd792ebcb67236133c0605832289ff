@@ -1,0 +1,21 @@
+src/controllers/simple.rs
+  s_93d070f6206b55::t_6103fcd1dce694 233-234,241-245,247-251,253-257
+  s_93d070f6206b55::t_3ee4a6a9d64d06 252
+  s_93d070f6206b55::t_8a3218eb0a9584 737-741
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "758e13b3f8fd792ebcb67236133c0605832289ff",
+  "prompts": {},
+  "sessions": {
+    "s_93d070f6206b55": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9894bb37-a2c8-41a6-adf6-0b2c27ee3651",
+        "model": "claude-sonnet-5"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    }
+  }
+}
