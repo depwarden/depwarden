@@ -18,10 +18,12 @@ services:
       - proxy_data:/app/data
     environment:
       LOCO_ENV: production
-      # Required: JWT signing key. `docker compose up` aborts with this message
-      # if JWT_SECRET is unset in the host env (or a sibling .env file), so we
-      # can never boot production with a forgeable, publicly-known default key.
-      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET to a strong random value before deploying}
+      # Optional: JWT signing key. If unset, the app generates one on first
+      # boot and persists it in the database, so no operator action is
+      # required. Set this explicitly only if multiple replicas must share a
+      # signing key (e.g. behind a load balancer): generate one with
+      # `openssl rand -hex 32`.
+      JWT_SECRET: ${JWT_SECRET:-}
       # SQLite path inside the named volume.
       DATABASE_URL: sqlite:///app/data/depwarden_production.sqlite?mode=rwc
       RUST_LOG: info

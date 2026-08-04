@@ -20,11 +20,10 @@ cargo loco start
 # or: just dev
 ```
 
-With Docker (runs in production mode — set `JWT_SECRET` first, see
-[Production secrets](#production-secrets)):
+With Docker (runs in production mode; see [Production secrets](#production-secrets) if you need a
+stable JWT secret across restarts/replicas):
 
 ```sh
-export JWT_SECRET="$(openssl rand -hex 32)"
 just docker-up          # docker compose up
 ```
 
@@ -124,23 +123,22 @@ After `prek install`, the hooks run automatically on the matching git action:
 
 - **Docker (server):** multi-stage `Dockerfile` (musl/Alpine, rustls — no OpenSSL) produces a small
   static image running as a non-root user on port 5150. `docker-compose.yml` mounts `./config` and a
-  `./data` volume for the SQLite database. `LOCO_ENV=production`. Requires `JWT_SECRET` in the
-  environment (see below).
+  `./data` volume for the SQLite database. `LOCO_ENV=production`.
 - **Single binary (local):** `cargo build --release` → `./target/release/depwarden start`.
-  In production this also requires `JWT_SECRET` (see below).
 
 ### Production secrets
 
-The app signs authentication tokens with a JWT secret. If that secret were empty or a publicly-known
-default, anyone could forge valid tokens — so **in production the app refuses to start unless
-`JWT_SECRET` is set** to a real, non-placeholder value. The server, `docker compose up`, and the CLI
-tasks all abort with a clear message otherwise. (Development and test ship with built-in defaults, so
-this only applies to `LOCO_ENV=production`.)
+The app signs authentication tokens with a JWT secret. If `JWT_SECRET` is unset, missing, or a
+publicly-known placeholder, the app generates a random secret on first boot and persists it in the
+database — so it never signs tokens with a forgeable, publicly-known key, and no operator action is
+required. (This applies in every environment, not just production.)
 
-Generate a strong random secret and export it before starting:
+Set `JWT_SECRET` explicitly only if you need a *stable* secret across restarts/replicas without relying
+on the database — for example, multiple instances behind a load balancer that must all verify each
+other's tokens, or a deployment that recreates its database volume on every restart. Generate one with:
 
 ```sh
-export JWT_SECRET="$(openssl rand -hex 32)"
+openssl rand -hex 32
 ```
 
 With Docker, provide it via the shell environment or a `.env` file next to `docker-compose.yml` —
@@ -151,8 +149,8 @@ With Docker, provide it via the shell environment or a `.env` file next to `dock
 JWT_SECRET=<paste output of: openssl rand -hex 32>
 ```
 
-Keep the value stable across restarts and replicas: rotating it invalidates every previously issued
-token (logging users out), and mismatched secrets across instances break token verification.
+Rotating it invalidates every previously issued token (logging users out), and mismatched secrets
+across instances break token verification.
 
 ## Out of scope (v1)
 
