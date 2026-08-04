@@ -40,11 +40,9 @@ path = "src/bin/main.rs"
 async-trait = { version = "0.1" }
 axum = { version = "0.8" }
 chrono = { version = "0.4", features = ["serde"] }
-include_dir = { version = "0.7" }
 loco-rs = { workspace = true }
 migration = { path = "migration" }
 percent-encoding = { version = "2" }
-regex = { version = "1.11" }
 scraper = { version = "0.21" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1" }
@@ -52,7 +50,6 @@ thiserror = { version = "1" }
 tracing = { version = "0.1" }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 uuid = { version = "1.6", features = ["v4"] }
-validator = { version = "0.20" }
 
 # Section-table form (not multi-line inline tables) so the manifest stays valid
 # TOML 1.0 — taplo (used by no-clippy-lint-carveout) rejects TOML-1.1 multi-line
@@ -73,10 +70,8 @@ features = ["macros", "rt-multi-thread"]
 
 [dev-dependencies]
 axum-test = { version = "17" }
-insta = { version = "1.34", features = ["filters", "redactions", "yaml"] }
 loco-rs = { workspace = true, features = ["testing"] }
 mockito = "1"
-rstest = { version = "0.25" }
 serial_test = { version = "3.1.1" }
 
 [lints]
