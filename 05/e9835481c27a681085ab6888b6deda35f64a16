@@ -1,0 +1,26 @@
+migration/src/lib.rs
+  s_77b145303c5250::t_049626d200c56b 1
+  s_77b145303c5250::t_1599c8d95bd486 2
+.claude/settings.json
+  s_77b145303c5250::t_1b34bab4fe99d2 9
+AGENTS.md
+  s_77b145303c5250::t_f06385d2f50e93 43-46
+src/filter.rs
+  s_77b145303c5250::t_face9c4337bb54 901-903,917
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "05e9835481c27a681085ab6888b6deda35f64a16",
+  "prompts": {},
+  "sessions": {
+    "s_77b145303c5250": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "86cb297c-7e58-41d0-8f52-bb723cfce5e9",
+        "model": "claude-sonnet-5"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    }
+  }
+}
