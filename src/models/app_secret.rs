@@ -85,16 +85,29 @@ mod tests {
     use sea_orm::DatabaseConnection;
     use serial_test::serial;
 
+    struct TempSqliteFile(std::path::PathBuf);
+
+    impl Drop for TempSqliteFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    fn temp_sqlite_path(label: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "depwarden-test-app-secret-{label}-{}.sqlite",
+            uuid::Uuid::new_v4().simple()
+        ))
+    }
+
     /// Applies the real `app_secret` migration (the ORM's own schema
     /// builder — no hand-written SQL) against a fresh temp-file `SQLite` DB,
     /// then reopens it read-only: `SELECT`s still succeed, but any write
     /// (e.g. the singleton-row `INSERT`) genuinely fails, without needing an
     /// artificial trigger to force it.
-    async fn read_only_db_with_app_secret_schema() -> DatabaseConnection {
-        let path = std::env::temp_dir().join(format!(
-            "depwarden-test-app-secret-{}.sqlite",
-            uuid::Uuid::new_v4().simple()
-        ));
+    async fn read_only_db_with_app_secret_schema() -> (DatabaseConnection, TempSqliteFile) {
+        let path = temp_sqlite_path("ro");
+        let guard = TempSqliteFile(path.clone());
         let path = path.display();
         let rw = sea_orm::Database::connect(format!("sqlite://{path}?mode=rwc"))
             .await
@@ -105,9 +118,10 @@ mod tests {
             .expect("migration failed");
         drop(rw);
 
-        sea_orm::Database::connect(format!("sqlite://{path}?mode=ro"))
+        let ro = sea_orm::Database::connect(format!("sqlite://{path}?mode=ro"))
             .await
-            .expect("reopen read-only SQLite failed")
+            .expect("reopen read-only SQLite failed");
+        (ro, guard)
     }
 
     #[tokio::test]
@@ -133,7 +147,7 @@ mod tests {
 
     #[tokio::test]
     async fn get_or_create_jwt_secret_propagates_insert_error() {
-        let db = read_only_db_with_app_secret_schema().await;
+        let (db, _guard) = read_only_db_with_app_secret_schema().await;
 
         let result = get_or_create_jwt_secret(&db).await;
 
@@ -152,10 +166,8 @@ mod tests {
     /// then asserts recovery returns the winner's row instead of erroring.
     #[tokio::test]
     async fn insert_or_recover_from_race_returns_the_winners_row() {
-        let path = std::env::temp_dir().join(format!(
-            "depwarden-test-app-secret-race-{}.sqlite",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let path = temp_sqlite_path("race");
+        let _guard = TempSqliteFile(path.clone());
         let db = sea_orm::Database::connect(format!("sqlite://{}?mode=rwc", path.display()))
             .await
             .expect("open read-write SQLite failed");
