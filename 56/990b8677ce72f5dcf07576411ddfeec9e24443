@@ -1,0 +1,22 @@
+docker-compose.yml
+  s_77b145303c5250::t_f1101272f7234c 21-26
+README.md
+  s_77b145303c5250::t_a72798257ff24e 23-24
+  s_77b145303c5250::t_f843b447c79d56 126,131-134,136-138,141,152-153
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "56990b8677ce72f5dcf07576411ddfeec9e24443",
+  "prompts": {},
+  "sessions": {
+    "s_77b145303c5250": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "86cb297c-7e58-41d0-8f52-bb723cfce5e9",
+        "model": "claude-sonnet-5"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    }
+  }
+}
