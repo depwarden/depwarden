@@ -100,12 +100,7 @@ mod tests {
         ))
     }
 
-    /// Applies the real `app_secret` migration (the ORM's own schema
-    /// builder — no hand-written SQL) against a fresh temp-file `SQLite` DB,
-    /// then reopens it read-only: `SELECT`s still succeed, but any write
-    /// (e.g. the singleton-row `INSERT`) genuinely fails, without needing an
-    /// artificial trigger to force it.
-    async fn read_only_db_with_app_secret_schema() -> (DatabaseConnection, TempSqliteFile) {
+    async fn db_connected_read_only_after_schema_setup() -> (DatabaseConnection, TempSqliteFile) {
         let path = temp_sqlite_path("ro");
         let guard = TempSqliteFile(path.clone());
         let path = path.display();
@@ -147,7 +142,7 @@ mod tests {
 
     #[tokio::test]
     async fn get_or_create_jwt_secret_propagates_insert_error() {
-        let (db, _guard) = read_only_db_with_app_secret_schema().await;
+        let (db, _guard) = db_connected_read_only_after_schema_setup().await;
 
         let result = get_or_create_jwt_secret(&db).await;
 
