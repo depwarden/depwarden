@@ -1,0 +1,20 @@
+src/pypi/mod.rs
+  s_93d070f6206b55::t_4c85202362cff0 719-720
+  s_93d070f6206b55::t_f3fc8a0dcb0490 345
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "833783c3fc3fe245167e02cb133725d42eb6bd91",
+  "prompts": {},
+  "sessions": {
+    "s_93d070f6206b55": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "9894bb37-a2c8-41a6-adf6-0b2c27ee3651",
+        "model": "claude-sonnet-5"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    }
+  }
+}
