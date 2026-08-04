@@ -128,21 +128,23 @@ async fn resolve_approved(
     let unique_set: HashSet<String> = versions.iter().cloned().collect();
     let unique_versions: Vec<String> = unique_set.into_iter().collect();
 
+    let approved_set =
+        package_approvals::find_approved(env.db, env.package, &unique_versions).await?;
+
     let mut upload_times =
         package_versions::find_upload_times(env.db, env.package, &unique_versions).await?;
 
+    // A manually approved version is served regardless of its upload time, so
+    // it never needs to wait on an upstream fetch just to resolve one.
     let missing: HashSet<&str> = unique_versions
         .iter()
-        .filter(|v| !upload_times.contains_key(v.as_str()))
+        .filter(|v| !upload_times.contains_key(v.as_str()) && !approved_set.contains(v.as_str()))
         .map(String::as_str)
         .collect();
 
     if !missing.is_empty() {
         fetch_and_persist_missing(env, &mut upload_times, &missing).await;
     }
-
-    let approved_set =
-        package_approvals::find_approved(env.db, env.package, &unique_versions).await?;
 
     let now = Utc::now().naive_utc();
     let delay = chrono::Duration::days(i64::from(env.config.delay_days));
@@ -795,6 +797,10 @@ mod tests {
     /// When `fetch_upload_times` fails, versions already covered by a manual
     /// approval (or cached in the DB) must still be served; only truly-unknown
     /// versions are blocked. The upstream error must not propagate via `?`.
+    /// `3.0.0` is neither cached nor approved, so it's the one version that
+    /// actually needs the upstream fetch — proving the fetch genuinely
+    /// happened (and its failure was swallowed) without also proving the
+    /// wastefully-unnecessary fetch a purely-approved version would trigger.
     #[tokio::test]
     #[serial]
     async fn fetch_failure_does_not_block_manual_approvals() {
@@ -809,6 +815,7 @@ mod tests {
             .filter(&[
                 "fi-fetch-fail-pkg-1.0.0.tar.gz",
                 "fi-fetch-fail-pkg-2.0.0.tar.gz",
+                "fi-fetch-fail-pkg-3.0.0.tar.gz",
             ])
             .await;
         mock.assert_async().await;
@@ -816,7 +823,32 @@ mod tests {
         assert_eq!(
             result.files.len(),
             2,
-            "manually-approved version must be served even when upstream is down"
+            "manually-approved and old-cached versions must be served even when upstream is down, \
+             but the truly-unknown version must not"
+        );
+    }
+
+    /// A manually approved version that isn't yet cached must not wait on an
+    /// upstream fetch to resolve: the mock is registered with `expect(0)`, so
+    /// asserting it afterward fails the test if the fetch happened at all.
+    #[tokio::test]
+    #[serial]
+    async fn approved_uncached_version_skips_upstream_fetch() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = mock_pypi_json(&mut server, "fi-no-fetch-pkg", 200, "{}")
+            .await
+            .expect(0);
+
+        let fx = booted(7, &server.url(), "fi-no-fetch-pkg").await;
+        fx.seed(&[], &["1.0.0"]).await;
+
+        let result = fx.filter(&["fi-no-fetch-pkg-1.0.0.tar.gz"]).await;
+        mock.assert_async().await;
+
+        assert_eq!(
+            result.files.len(),
+            1,
+            "the manually-approved version must still be served"
         );
     }
 
@@ -889,19 +921,16 @@ mod tests {
     }
 
     /// Both public entry points propagate a DB error from `find_approved`
-    /// inside `resolve_approved`.
-    ///
-    /// `find_upload_times` returns an empty map (no row), so the version goes
-    /// into `missing` and an upstream fetch is attempted. The upstream 503s so
-    /// the fetch error is swallowed (warn only). Then `find_approved` is
-    /// called — but `package_approvals` doesn't exist, so it returns a `DbErr`.
+    /// inside `resolve_approved`. `find_approved` runs before any upload-time
+    /// lookup or upstream fetch, so `package_approvals` not existing errors
+    /// out immediately — the upstream client URL is never dereferenced.
     #[tokio::test]
     async fn find_approved_db_error_propagates() {
-        let mut server = mockito::Server::new_async().await;
-        let mock = mock_pypi_json(&mut server, "mypkg", 503, "Service Unavailable")
-            .await
-            .expect_at_least(1);
-        let fx = wrap(db_with_versions_only().await, &server.url(), "mypkg");
+        let fx = wrap(
+            db_with_versions_only().await,
+            "http://unused.invalid",
+            "mypkg",
+        );
 
         let fi = filter_index(fx.env(), make_index(&["mypkg-1.0.0.tar.gz"])).await;
         assert!(
@@ -914,6 +943,5 @@ mod tests {
             av.is_err(),
             "approved_versions must propagate find_approved DB error"
         );
-        mock.assert_async().await;
     }
 }
