@@ -1,4 +1,5 @@
-pub use sea_orm_migration::prelude::{async_trait, MigrationTrait, MigratorTrait, SchemaManager};
+use sea_orm_migration::prelude::async_trait;
+pub use sea_orm_migration::prelude::{MigrationTrait, MigratorTrait, SchemaManager};
 
 pub mod m20240101_000001_create_package_versions;
 pub mod m20240101_000002_create_package_approvals;

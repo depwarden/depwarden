@@ -1,10 +1,2 @@
 [alias]
 loco = "run --"
-
-# Run the compiler at lowered CPU priority so builds don't hog the machine.
-# `nice` doesn't exist on native Windows (cmd/PowerShell), so this is scoped
-# to unix-like targets only, rather than the global [build] table, to avoid
-# breaking Windows builds. `nice` is invoked as `nice rustc …`, i.e. rustc at
-# the default +10 niceness.
-[target."cfg(unix)"]
-rustc-wrapper = "nice"

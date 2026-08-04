@@ -898,7 +898,9 @@ mod tests {
     #[tokio::test]
     async fn find_approved_db_error_propagates() {
         let mut server = mockito::Server::new_async().await;
-        let _mock = mock_pypi_json(&mut server, "mypkg", 503, "Service Unavailable").await;
+        let mock = mock_pypi_json(&mut server, "mypkg", 503, "Service Unavailable")
+            .await
+            .expect_at_least(1);
         let fx = wrap(db_with_versions_only().await, &server.url(), "mypkg");
 
         let fi = filter_index(fx.env(), make_index(&["mypkg-1.0.0.tar.gz"])).await;
@@ -912,5 +914,6 @@ mod tests {
             av.is_err(),
             "approved_versions must propagate find_approved DB error"
         );
+        mock.assert_async().await;
     }
 }

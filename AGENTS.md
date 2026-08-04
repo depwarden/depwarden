@@ -40,8 +40,10 @@ The `justfile` wraps everything; `.cargo/config.toml` aliases `cargo loco` → `
 - `just test-filter FILTER` — run tests matching a name, e.g. `just test-filter filter_index`
 - `just lint` — `cargo clippy --all-targets --all-features` (lint levels are set in-source, see below)
 - `just fmt-check` / `just fmt` — check / apply formatting
-- `just check` — `fmt-check` + `lint` + `test` (run before considering work done)
-- `just coverage` — coverage report with missing lines shown; **enforces 100% (fails below) and gates CI-equivalent quality** (only `src/bin/main.rs` is excluded)
+- `just check` — `fmt-check` + `no-clippy-allow` + `no-clippy-lint-carveout` + `no-banned-files` +
+  `no-raw-sql` + `lint` + `health` + `test` (run before considering work done)
+- `just coverage` — coverage report with missing lines shown; **enforces 100% (fails below) and gates
+  CI-equivalent quality** (excludes `src/bin/main.rs`, `src/models/_entities`, and `migration/src`)
 - `just migrate` / `just db-reset` — run / reset migrations (`auto_migrate: true` also runs them on boot)
 - Quarantine management (Loco tasks): `just pending`, `just approve PKG VER BY`, `just approve-note PKG VER BY NOTE`, `just revoke PKG VER`, `just revoke-all PKG`
 
