@@ -1,0 +1,27 @@
+src/filter.rs
+  s_5175b66a3d5b84::t_140f5aeb6d6871 105-109
+src/app.rs
+  s_5175b66a3d5b84::t_85745ba010c5cb 41
+  s_5175b66a3d5b84::t_8c9dbf273eda37 220-222,224,235
+  s_5175b66a3d5b84::t_056c5ffba16b8b 8
+Cargo.lock
+  s_5175b66a3d5b84::t_7f7f1c7fa222de 383-388,978,1149,1745,2044,2095,2621,2737,3286,4112,4192,4239
+Cargo.toml
+  s_5175b66a3d5b84::t_7cad3f63be8619 42
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.6.16",
+  "base_commit_sha": "60050facc166daf1518566e5f865474cc1f1c02e",
+  "prompts": {},
+  "sessions": {
+    "s_5175b66a3d5b84": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "154d9cc0-ad63-4f8e-9086-e703c1a75134",
+        "model": "claude-sonnet-5"
+      },
+      "human_author": "s3v1 <1062215+s3v1@users.noreply.github.com>"
+    }
+  }
+}
