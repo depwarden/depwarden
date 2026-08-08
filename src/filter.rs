@@ -102,9 +102,11 @@ pub async fn filter_index(
 ///
 /// 1. Batch-resolve cached upload times from `package_versions` (one query
 ///    for every unique version).
-/// 2. For versions still missing an upload time, perform **one** upstream
-///    fetch of the package's full release history. Only the versions that
-///    were actually missing from the DB are inserted (avoids re-inserting
+/// 2. For versions still missing an upload time **and** without a manual
+///    approval (an approved version is served regardless of upload time, so
+///    it never needs to wait on this fetch), perform **one** upstream fetch
+///    of the package's full release history. Only the versions that were
+///    actually missing from the DB are inserted (avoids re-inserting
 ///    already-cached versions and avoids writing unrelated release history);
 ///    the in-memory upload-time map is updated *only* for those missing
 ///    versions, so an upstream fetch triggered by one version never
@@ -134,8 +136,6 @@ async fn resolve_approved(
     let mut upload_times =
         package_versions::find_upload_times(env.db, env.package, &unique_versions).await?;
 
-    // A manually approved version is served regardless of its upload time, so
-    // it never needs to wait on an upstream fetch just to resolve one.
     let missing: HashSet<&str> = unique_versions
         .iter()
         .filter(|v| !upload_times.contains_key(v.as_str()) && !approved_set.contains(v.as_str()))

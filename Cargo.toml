@@ -39,6 +39,7 @@ path = "src/bin/main.rs"
 [dependencies]
 async-trait = { version = "0.1" }
 axum = { version = "0.8" }
+base64 = "0.23.1"
 chrono = { version = "0.4", features = ["serde"] }
 loco-rs = { workspace = true }
 migration = { path = "migration" }

@@ -5,6 +5,7 @@ use crate::{
 };
 use async_trait::async_trait;
 use axum::{routing::get, Router as AxumRouter};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use loco_rs::{
     app::{AppContext, Hooks, Initializer},
     bgworker::Queue,
@@ -37,6 +38,7 @@ impl App {
         !secret.is_empty()
             && !secret.to_ascii_lowercase().starts_with("changeme")
             && secret.len() >= MINIMUM_JWT_SECRET_LENGTH
+            && STANDARD.decode(secret).is_ok()
     }
 
     async fn resolve_jwt_secret(
@@ -215,8 +217,11 @@ mod tests {
         assert!(!App::is_usable_jwt_secret("changeme-really"));
         assert!(!App::is_usable_jwt_secret("ChangeMe-really-long-enough"));
         assert!(!App::is_usable_jwt_secret("too-short"));
+        assert!(!App::is_usable_jwt_secret(
+            "not-valid-base64-but-long-enough-to-pass-the-length-check!!"
+        ));
         assert!(App::is_usable_jwt_secret(
-            "k7Qz-not-a-default-and-long-enough-secret"
+            "bm90LWEtZGVmYXVsdC1hbmQtbG9uZy1lbm91Z2gtc2VjcmV0LXZhbHVl"
         ));
     }
 
@@ -227,7 +232,7 @@ mod tests {
         let db = sea_orm::Database::connect("sqlite::memory:")
             .await
             .expect("in-memory SQLite failed");
-        let strong = "k7Qz-not-a-default-and-long-enough-secret";
+        let strong = "bm90LWEtZGVmYXVsdC1hbmQtbG9uZy1lbm91Z2gtc2VjcmV0LXZhbHVl";
 
         let resolved = App::resolve_jwt_secret(Some(strong), &db)
             .await
