@@ -1,0 +1,173 @@
+# Configuration file for `prek`, a git hook framework written in Rust.
+# See https://prek.j178.dev for more information.
+#:schema https://www.schemastore.org/prek.json
+
+default_install_hook_types = ["pre-commit", "pre-push", "commit-msg"]
+default_stages = ["pre-commit"]
+
+[[repos]]
+repo = "https://github.com/pre-commit/pre-commit-hooks"
+rev = "v6.0.0"
+hooks = [
+  { id = "check-toml" },
+  { id = "trailing-whitespace", stages = ["pre-commit"] },
+  # Rust crate-level inner attributes (`#![...]`) look like a shebang to this
+  # hook; exclude .rs to avoid the false positive.
+  {
+    id = "check-shebang-scripts-are-executable",
+    stages = ["pre-commit"],
+    exclude = '\.rs$'
+  },
+  # rustfmt owns .rs trailing newlines (it re-adds one to the empty module
+  # stubs that this hook would strip), so exclude .rs here to avoid a fight.
+  { id = "end-of-file-fixer", stages = ["pre-commit"], exclude = '\.rs$' },
+  # Loco config YAMLs use Jinja templating (`{{ get_env(...) }}`), which is not
+  # valid plain YAML; skip them here (they are covered by `.yamllint`'s ignore).
+  { id = "check-yaml", exclude = "^config/" },
+  { id = "check-json" },
+  { id = "check-added-large-files", stages = ["pre-commit"] },
+  { id = "check-merge-conflict" },
+  { id = "mixed-line-ending" }
+]
+
+[[repos]]
+repo = "https://github.com/tombi-toml/tombi-pre-commit"
+rev = "v1.2.4"
+hooks = [
+  { id = "tombi-format", exclude = '^Cargo\.lock$|^justfile$|^prek\.toml$' },
+  { id = "tombi-lint", exclude = '^Cargo\.lock$' }
+]
+
+[[repos]]
+repo = "https://github.com/rhysd/actionlint"
+rev = "v1.7.12"
+hooks = [{ id = "actionlint" }]
+
+[[repos]]
+repo = "https://github.com/commitizen-tools/commitizen"
+rev = "v4.16.5"
+hooks = [{ id = "commitizen" }]
+
+[[repos]]
+repo = "https://github.com/shellcheck-py/shellcheck-py"
+rev = "v0.11.0.1"
+hooks = [{ id = "shellcheck" }]
+
+[[repos]]
+repo = "https://github.com/adrienverge/yamllint"
+rev = "v1.38.0"
+hooks = [{ id = "yamllint", args = ["--strict"] }]
+
+[[repos]]
+repo = "https://github.com/igorshubovych/markdownlint-cli"
+rev = "v0.49.1"
+hooks = [
+  {
+    id = "markdownlint",
+    args = [
+      "--ignore",
+      "CLAUDE*.md",
+      "--ignore",
+      ".claude/**",
+      "--ignore",
+      ".agents/**"
+    ]
+  }
+]
+
+[[repos]]
+repo = "https://github.com/gitleaks/gitleaks"
+rev = "v8.30.1"
+hooks = [{ id = "gitleaks" }]
+
+# Local hooks delegate to the `justfile` recipes so the exact commands live in
+# one place. `just` and `cargo` must be on PATH (they are in CI once the Rust
+# toolchain + `just` are installed).
+[[repos]]
+repo = "local"
+hooks = [
+  {
+    id = "cargo-fmt",
+    name = "cargo fmt",
+    entry = "just fmt",
+    language = "system",
+    pass_filenames = false,
+    types = ["rust"],
+    verbose = true
+  },
+  {
+    id = "cargo-clippy",
+    name = "cargo clippy",
+    entry = "just lint",
+    language = "system",
+    pass_filenames = false,
+    types = ["rust"],
+    verbose = true
+  },
+  {
+    id = "no-clippy-allow",
+    name = "no clippy allow-attributes",
+    entry = "just no-clippy-allow",
+    language = "system",
+    pass_filenames = false,
+    types = ["rust"],
+    verbose = true
+  },
+  {
+    id = "no-raw-sql",
+    name = "no raw SQL",
+    entry = "just no-raw-sql",
+    language = "system",
+    pass_filenames = false,
+    types = ["rust"],
+    verbose = true
+  },
+  {
+    id = "no-clippy-lint-carveout",
+    name = "no clippy lint carve-outs in Cargo.toml",
+    entry = "just no-clippy-lint-carveout",
+    language = "system",
+    pass_filenames = false,
+    files = '^Cargo\.toml$',
+    verbose = true
+  },
+  {
+    id = "no-banned-files",
+    name = "no banned files",
+    entry = "just no-banned-files",
+    language = "system",
+    pass_filenames = false,
+    always_run = true,
+    verbose = true
+  },
+  {
+    id = "code-health",
+    name = "code health 10.0",
+    entry = "just health",
+    language = "system",
+    pass_filenames = true,
+    types = ["rust"],
+    exclude = "^(src/models/_entities/|migration/)",
+    verbose = true
+  },
+  {
+    id = "cargo-test",
+    name = "cargo test",
+    entry = "just test",
+    language = "system",
+    pass_filenames = false,
+    stages = ["pre-push"],
+    types = ["rust"],
+    verbose = true
+  },
+  {
+    id = "cargo-coverage",
+    name = "cargo llvm-cov (100%)",
+    entry = "just coverage",
+    language = "system",
+    pass_filenames = false,
+    stages = ["pre-push"],
+    types = ["rust"],
+    verbose = true
+  }
+]

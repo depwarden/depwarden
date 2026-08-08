@@ -1,0 +1,27 @@
+---
+name: Check stale prek hooks
+
+on:
+  schedule:
+    - cron: "0 1 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check-stale-prek-hooks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      # SHA-pinned install path (same integrity boundary as CI.yml) instead of
+      # piping the release installer script to `sh` — the script ships no
+      # checksum, so `curl | sh` executes unverified remote code (CWE-494).
+      # `install-only` skips `prek run`; we only need the binary on PATH here.
+      - name: Install prek
+        uses: j178/prek-action@5337cb91e0fa35a7ff31b9ca345126d8bbbcdf16 # v2.0.6
+        with:
+          install-only: "true"
+          prek-version: "0.4.10"
+      - name: Check prek hooks are up to date
+        run: prek autoupdate --check --cooldown-days 14

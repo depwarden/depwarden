@@ -1,0 +1,4 @@
+# Ignore everything in tmp/ (dev/test SQLite databases, etc.) except this file,
+# which exists only to keep the directory present in the repo.
+*
+!.gitignore

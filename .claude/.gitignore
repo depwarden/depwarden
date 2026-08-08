@@ -1,0 +1,3 @@
+# Personal/local Claude Code settings — per-user permissions, machine-specific paths.
+# The shared settings.json in this directory IS committed.
+settings.local.json

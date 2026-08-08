@@ -1,0 +1,30 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "jq -e -f \"${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/no-verify.jq\" >/dev/null 2>&1; rc=$?; if [ $rc -eq 0 ]; then printf '%s' '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Blocked: this git command bypasses the prek hooks (git --no-verify, git commit -n, git -c/--config-env core.hooksPath=..., or a bash/sh/zsh/dash -c / eval wrapper hiding a git invocation). Re-run it without the bypass so fmt, clippy, tests, coverage, and the secret scan run.\"}}'; elif [ $rc -ne 1 ]; then printf '%s' '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"Blocked (fail-closed): the --no-verify guard could not run (jq missing, or .claude/hooks/no-verify.jq missing/errored). Restore the hook, then retry.\"}}'; fi"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v codegraph >/dev/null 2>&1 && codegraph prompt-hook || exit 0"
+          }
+        ]
+      }
+    ]
+  },
+  "permissions": {
+    "allow": [
+      "mcp__codegraph__*"
+    ]
+  }
+}

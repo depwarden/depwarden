@@ -1,0 +1,17 @@
+target/
+.git/
+*.md
+tests/
+.env*
+data/
+# Config is mounted as a volume at runtime; excluding it prevents
+# accidentally baking secrets into a build-context layer.
+config/
+# Docker files are not needed inside the build context.
+Dockerfile
+docker-compose.yml
+.dockerignore
+# Development / editor artefacts.
+.idea/
+.vscode/
+*.iml
